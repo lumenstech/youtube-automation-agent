@@ -1,4 +1,8 @@
-const sharp = require('sharp');
+// Sharp is optional. A clean install has Jimp in the existing lockfile.
+let sharp;
+try { sharp = require('sharp'); } catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND') throw error;
+}
 const path = require('path');
 const fs = require('fs').promises;
 const { Logger } = require('../utils/logger');
@@ -210,6 +214,12 @@ class ThumbnailDesignerAgent {
     
     const outputPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_${Date.now()}.png`);
     
+    if (!sharp) {
+      const Jimp = require('jimp');
+      await new Jimp(width, height, this.hexToRgb(concept.colors.primary)).writeAsync(outputPath);
+      return outputPath;
+    }
+
     // Create gradient background
     const svg = `
       <svg width="${width}" height="${height}">
@@ -253,6 +263,17 @@ class ThumbnailDesignerAgent {
   async addTextOverlay(imagePath, concept) {
     const outputPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_final_${Date.now()}.png`);
     
+    if (!sharp) {
+      const Jimp = require('jimp');
+      const image = await Jimp.read(imagePath);
+      const font = await Jimp.loadFont(Jimp.FONT_SANS_64_WHITE);
+      image.print(font, 80, 225, concept.primaryText, 1120);
+      image.print(font, 80, 370, concept.secondaryText, 1120);
+      await image.writeAsync(outputPath);
+      return outputPath;
+    }
+    const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
     // Create text overlay SVG
     const textSvg = `
       <svg width="1280" height="720">
@@ -278,12 +299,12 @@ class ThumbnailDesignerAgent {
         </style>
         
         <!-- Shadow -->
-        <text x="642" y="302" class="primary shadow">${concept.primaryText}</text>
-        <text x="642" y="402" class="secondary shadow">${concept.secondaryText}</text>
+        <text x="642" y="302" class="primary shadow">${escape(concept.primaryText)}</text>
+        <text x="642" y="402" class="secondary shadow">${escape(concept.secondaryText)}</text>
         
         <!-- Main text -->
-        <text x="640" y="300" class="primary">${concept.primaryText}</text>
-        <text x="640" y="400" class="secondary">${concept.secondaryText}</text>
+        <text x="640" y="300" class="primary">${escape(concept.primaryText)}</text>
+        <text x="640" y="400" class="secondary">${escape(concept.secondaryText)}</text>
       </svg>
     `;
     
@@ -303,6 +324,12 @@ class ThumbnailDesignerAgent {
   async optimizeForYouTube(imagePath) {
     const outputPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_optimized_${Date.now()}.jpg`);
     
+    if (!sharp) {
+      const image = await require('jimp').read(imagePath);
+      await image.quality(90).writeAsync(outputPath);
+      return outputPath;
+    }
+
     // YouTube optimization: JPEG format, proper compression
     await sharp(imagePath)
       .resize(1280, 720, {

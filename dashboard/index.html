@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Ethereal Dreamscript - YouTube Automation Dashboard</title>
+    <title>Private review queue - YouTube Automation Dashboard</title>
     <style>
         * {
             margin: 0;
@@ -164,7 +164,7 @@
 <body>
     <div class="container">
         <div class="header">
-            <h1>🎬 Ethereal Dreamscript</h1>
+            <h1>🎬 Private review queue</h1>
             <p>YouTube Automation Dashboard</p>
         </div>
         
@@ -176,19 +176,19 @@
                 </div>
                 <div class="status-card">
                     <h3 id="content-count">-</h3>
-                    <p>Content Generated</p>
+                    <p>Pending videos</p>
                 </div>
                 <div class="status-card">
                     <h3 id="published-count">-</h3>
-                    <p>Videos Published</p>
+                    <p>Videos analyzed this week</p>
                 </div>
                 <div class="status-card">
                     <h3 id="next-generation">-</h3>
-                    <p>Next Generation</p>
+                    <p>Next private upload</p>
                 </div>
             </div>
             <div style="text-align: center;">
-                <button class="btn" onclick="generateContent()">🎬 Generate Content Now</button>
+                <button class="btn" onclick="generateContent()">🎬 Render Reviewed Script</button>
                 <button class="btn" onclick="viewAnalytics()">📊 View Analytics</button>
                 <button class="btn" onclick="viewSchedule()">📅 View Schedule</button>
             </div>
@@ -213,11 +213,8 @@
                 <h2>🎯 Content Strategy</h2>
                 <div class="card-content">
                     <div id="content-strategy">
-                        <p><strong>Current Focus:</strong> Animated Storytelling</p>
-                        <p><strong>Target Audience:</strong> Creative individuals interested in storytelling and imagination</p>
-                        <p><strong>Content Types:</strong> Story-driven content, Explainers, Tutorials</p>
-                        <p><strong>Posting Frequency:</strong> Daily</p>
-                        <p><strong>Optimal Time:</strong> 2:00 PM</p>
+                        <p>New drafts require review before private upload.</p>
+                        <p>Publish separately in YouTube Studio after checking the uploaded video.</p>
                     </div>
                 </div>
             </div>
@@ -266,10 +263,10 @@
                 // Load analytics
                 try {
                     const analyticsResponse = await fetch('/analytics');
-                    const analyticsData = await analyticsResponse.json();
+                    const analyticsData = analyticsResponse.ok ? await analyticsResponse.json() : null;
                     updateMetrics(analyticsData);
                 } catch (error) {
-                    console.log('Analytics not available yet');
+                    updateMetrics(null);
                 }
                 
             } catch (error) {
@@ -285,7 +282,7 @@
             overview.innerHTML = `
                 <p><strong>Status:</strong> ${data.initialized ? 'Initialized' : 'Initializing'}</p>
                 <p><strong>Agents Active:</strong> ${data.agents ? data.agents.length : 0}/7</p>
-                <p><strong>Uptime:</strong> ${formatUptime(process?.uptime?.() || 0)}</p>
+                <p><strong>Uptime:</strong> ${formatUptime(data.uptime)}</p>
                 <p><strong>Last Updated:</strong> ${new Date().toLocaleTimeString()}</p>
             `;
             
@@ -300,72 +297,32 @@
         function updateSchedule(data) {
             const schedule = document.getElementById('upcoming-schedule');
             
-            if (data && data.length > 0) {
-                schedule.innerHTML = data.slice(0, 3).map(item => `
-                    <div class="schedule-item">
-                        <strong>${item.title || 'Content Generation'}</strong><br>
-                        <small>${new Date(item.publishTime || item.scheduledTime).toLocaleString()}</small>
-                    </div>
-                `).join('');
-                
-                // Update next generation time
-                const nextItem = data[0];
-                if (nextItem) {
-                    const nextTime = new Date(nextItem.publishTime || nextItem.scheduledTime);
-                    document.getElementById('next-generation').textContent = 
-                        nextTime.toLocaleDateString() === new Date().toLocaleDateString() 
-                            ? nextTime.toLocaleTimeString() 
-                            : 'Tomorrow';
-                }
-            } else {
-                schedule.innerHTML = `
-                    <div class="schedule-item">
-                        <strong>📅 Daily Content Generation</strong><br>
-                        <small>Scheduled for 6:00 AM daily</small>
-                    </div>
-                    <div class="schedule-item">
-                        <strong>📊 Analytics Collection</strong><br>
-                        <small>Scheduled for 9:00 AM daily</small>
-                    </div>
-                    <div class="schedule-item">
-                        <strong>🔧 Optimization Tasks</strong><br>
-                        <small>Scheduled for 10:00 PM daily</small>
-                    </div>
-                `;
-                document.getElementById('next-generation').textContent = '6:00 AM';
+            schedule.replaceChildren();
+            if (!Array.isArray(data)) {
+                schedule.textContent = 'Queue unavailable';
+                return;
             }
+            document.getElementById('content-count').textContent = data.length;
+            if (!data.length) schedule.textContent = 'No pending videos';
+            for (const item of data.slice(0, 5)) {
+                const row = document.createElement('div');
+                row.className = 'schedule-item';
+                row.textContent = [item.metadata?.review?.title || item.title, item.status, item.id].join(' · ');
+                schedule.appendChild(row);
+            }
+            const next = data.find(item => item.status === 'scheduled' && item.metadata?.review);
+            document.getElementById('next-generation').textContent =
+                next ? new Date(next.publishTime).toLocaleString() : '—';
+            document.getElementById('recent-activity').textContent = data.length + ' pending entries';
         }
-        
+
         function updateMetrics(data) {
-            const metrics = document.getElementById('performance-metrics');
-            if (data && data.totalVideos !== undefined) {
-                document.getElementById('content-count').textContent = data.totalVideos || '0';
-                document.getElementById('published-count').textContent = data.totalVideos || '0';
-                
-                metrics.innerHTML = `
-                    <p><strong>Average Performance:</strong> ${data.averagePerformanceScore || 'N/A'}</p>
-                    <p><strong>Total Content:</strong> ${data.totalVideos || 0}</p>
-                    <p><strong>System Health:</strong> Excellent</p>
-                `;
-            } else {
-                metrics.innerHTML = `
-                    <p><strong>Status:</strong> System just started</p>
-                    <p><strong>First Content:</strong> Will generate within 24 hours</p>
-                    <p><strong>Automation:</strong> Active and ready</p>
-                `;
-            }
-            
-            // Update activity log
-            const activity = document.getElementById('recent-activity');
-            activity.innerHTML = `
-                <div class="log-entry success">✅ System initialized successfully</div>
-                <div class="log-entry info">ℹ️ All 7 agents are active</div>
-                <div class="log-entry info">ℹ️ Content strategy loaded</div>
-                <div class="log-entry info">ℹ️ Automation scheduler started</div>
-                <div class="log-entry success">✅ Ready for content generation</div>
-            `;
+            const total = data?.available ? data.totalVideos : null;
+            document.getElementById('published-count').textContent = total ?? '—';
+            document.getElementById('performance-metrics').textContent =
+                data?.available ? 'Average local score ' + data.averagePerformanceScore : 'YouTube analytics unavailable';
         }
-        
+
         function formatUptime(seconds) {
             const hours = Math.floor(seconds / 3600);
             const minutes = Math.floor((seconds % 3600) / 60);
@@ -373,18 +330,19 @@
         }
         
         async function generateContent() {
-            if (confirm('Generate content now? This will create a new video for your channel.')) {
+            if (confirm('Render the approved local script? This can incur provider charges.')) {
                 try {
                     const response = await fetch('/generate', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ topic: null, style: 'story' })
+                        body: JSON.stringify({})
                     });
                     const result = await response.json();
-                    alert(`Content generation started! Title: ${result.result?.title || 'New Content'}`);
+                    if (!response.ok || !result.success) throw new Error('Generation failed');
+                    alert('Ready for review: ' + result.result.title);
                     refreshDashboard();
                 } catch (error) {
-                    alert('Content generation failed. Please try again.');
+                    alert('Generation stopped. Check the reviewed script and previous attempts before retrying.');
                 }
             }
         }

@@ -1,4 +1,4 @@
-const axios = require('axios');
+const { nextUploadTime } = require('../utils/channel-settings');
 const { Logger } = require('../utils/logger');
 
 class ContentStrategyAgent {
@@ -208,7 +208,7 @@ class ContentStrategyAgent {
 
       if (requestedTopic) {
         topic = requestedTopic;
-        angle = await this.generateAngle(topic);
+        angle = requestedTopic;
       } else {
         // Select from trending topics
         const selectedTopic = this.selectOptimalTopic();
@@ -217,7 +217,7 @@ class ContentStrategyAgent {
       }
 
       // Determine target audience
-      targetAudience = await this.identifyTargetAudience(topic);
+      targetAudience = process.env.TARGET_AUDIENCE || await this.identifyTargetAudience(topic);
 
       // Select content type
       contentType = this.selectContentType(topic);
@@ -229,8 +229,8 @@ class ContentStrategyAgent {
         targetAudience,
         contentType,
         keywords: this.extractKeywords(topic),
-        estimatedViews: this.predictViews(topic),
-        bestPublishTime: this.calculateBestPublishTime(),
+        estimatedViews: requestedTopic ? null : this.predictViews(topic),
+        bestPublishTime: requestedTopic ? nextUploadTime() : this.calculateBestPublishTime(),
         competitorAnalysis: this.getCompetitorInsights(topic),
         createdAt: new Date().toISOString()
       };

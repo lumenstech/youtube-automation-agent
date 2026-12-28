@@ -3,6 +3,7 @@ const path = require('path');
 const { google } = require('googleapis');
 const inquirer = require('inquirer');
 const chalk = require('chalk');
+const { restoreChannelSettings } = require('./channel-settings');
 const { Logger } = require('./logger');
 
 class CredentialManager {
@@ -29,6 +30,7 @@ class CredentialManager {
     try {
       const data = await fs.readFile(this.credentialsPath, 'utf8');
       this.credentials = JSON.parse(data);
+      restoreChannelSettings(this.credentials);
     } catch (error) {
       this.credentials = {};
     }
@@ -278,13 +280,6 @@ class CredentialManager {
         default: '22'
       },
       {
-        type: 'list',
-        name: 'defaultPrivacy',
-        message: 'Select default privacy setting:',
-        choices: ['public', 'unlisted', 'private'],
-        default: 'public'
-      },
-      {
         type: 'input',
         name: 'websiteUrl',
         message: 'Enter your website URL (optional):'
@@ -296,11 +291,11 @@ class CredentialManager {
       }
     ]);
 
-    this.credentials.channel = answers;
+    this.credentials.channel = { ...answers, defaultPrivacy: 'private' };
     
     // Set environment variables for the application
     process.env.CHANNEL_NAME = answers.channelName;
-    process.env.DEFAULT_PRIVACY_STATUS = answers.defaultPrivacy;
+    process.env.DEFAULT_PRIVACY_STATUS = 'private';
     process.env.WEBSITE_URL = answers.websiteUrl;
     process.env.BUSINESS_EMAIL = answers.businessEmail;
 
@@ -382,6 +377,7 @@ class CredentialManager {
     const missing = [];
 
     for (const service of requiredCredentials) {
+      if (service === 'openai' && process.env.OPENAI_API_KEY) continue;
       if (!this.credentials[service]) {
         missing.push(service);
       }
@@ -427,13 +423,12 @@ class CredentialManager {
     // Test OpenAI API
     if (this.credentials.openai) {
       try {
-        const { Configuration, OpenAIApi } = require('openai');
-        const configuration = new Configuration({
+        const OpenAI = require('openai');
+        const openai = new OpenAI({
           apiKey: this.credentials.openai.apiKey,
         });
-        const openai = new OpenAIApi(configuration);
         
-        await openai.listModels();
+        await openai.models.list();
         results.openai = true;
         console.log(chalk.green('✅ OpenAI API connection successful'));
       } catch (error) {

@@ -1,431 +1,92 @@
-# 🎬 YouTube Automation Agent
+# YouTube Automation Agent
 
-A fully automated YouTube channel management system that creates, optimizes, and publishes content daily using AI agents. No coding required - just configure and let the AI agents handle your YouTube channel 24/7!
+This branch prepares reviewable drafts and uploads approved MP4 files privately. It never schedules public visibility or subscriber notifications. Review the final upload in YouTube Studio before any public release.
 
-## ✨ What This Does
+## Offline preparation
 
-This system runs 24/7 to:
-- 🎯 Research trending topics in your niche
-- ✍️ Write engaging video scripts automatically  
-- 🎨 Generate eye-catching thumbnails
-- 📈 Optimize SEO for maximum reach
-- 📅 Upload and schedule videos
-- 📊 Analyze performance and improve over time
+Install Node.js 24, FFmpeg with libx264 and AAC support, and ffprobe. Run the offline suite without OAuth, paid providers or an npm install.
 
-## 💡 How It Works - No Claude Required!
-
-**You do NOT need Claude to use this system!** The YouTube Automation Agent is designed to work with multiple AI providers, giving you flexibility and cost control.
-
-### 🤖 AI Provider Options
-
-1. **OpenAI (Recommended)**
-   - GPT-4 for intelligent content generation
-   - DALL-E 3 for stunning thumbnails
-   - Whisper for speech processing
-   - **Cost**: ~$0.10-0.30 per video
-   - **Best for**: Professional creators wanting highest quality
-
-2. **Google Gemini (Budget-Friendly)**
-   - Free tier: 60 requests/minute
-   - Can generate multiple videos daily at no cost
-   - **Cost**: FREE for most users
-   - **Best for**: Beginners and hobby creators
-
-3. **Custom AI Integration**
-   - Support for Anthropic Claude (if you prefer)
-   - Local models via Ollama
-   - Any OpenAI-compatible API
-
-### 📊 What Each Agent Does
-
-```javascript
-// Content Strategy Agent
-→ Analyzes YouTube trends via API
-→ Identifies viral topics in your niche
-→ Plans content calendar automatically
-
-// Script Writer Agent
-→ Writes engaging scripts with hooks
-→ Adds storytelling and call-to-actions
-→ Optimizes for watch time
-
-// Thumbnail Designer Agent
-→ Generates eye-catching thumbnails
-→ A/B tests different designs
-→ Optimizes for click-through rate
-
-// SEO Optimizer Agent
-→ Researches high-performing keywords
-→ Optimizes titles and descriptions
-→ Manages tags and metadata
-
-// Publishing Agent
-→ Uploads videos automatically
-→ Schedules for optimal times
-→ Manages playlists and end screens
+```sh
+node --test test/private-video.test.js
 ```
 
-### 💰 Cost Breakdown
+The test renders sample media, exercises SQLite transitions, and substitutes a recording stub for the YouTube client. It does not validate live API access.
 
-| Component | Free Tier | Paid Usage |
-|-----------|-----------|------------|
-| **YouTube API** | ✅ 10,000 units/day | ✅ Same |
-| **OpenAI** | ❌ None | ~$0.20/video |
-| **Google Gemini** | ✅ 60 req/min | $0.00035/1k chars |
-| **Hosting** | ✅ Local PC | $5-20/month VPS |
-| **Total Monthly** | **$0** | **$6-50** |
+Use prepared media directly or assemble local PNG/JPEG scenes and WAV, M4A or MP3 narration.
 
-### 🖥️ Deployment Options
-
-- **Local Computer**: Run on your PC/Mac (free)
-- **Raspberry Pi**: Low-power home automation (~$50 one-time)
-- **Cloud VPS**: DigitalOcean, Linode ($5/month)
-- **Free Cloud**: Railway, Render (with limitations)
-- **Serverless**: Vercel, Netlify (pay-per-use)
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Node.js 18+ ([Download here](https://nodejs.org/))
-- Google Account (for YouTube API)
-- AI Provider Account (choose one):
-  - OpenAI account ([Sign up](https://platform.openai.com/signup)) OR
-  - Google AI Studio account ([Sign up - FREE](https://makersuite.google.com/))
-- 10 minutes for initial setup
-
-### Installation
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/darkzOGx/youtube-automation-agent.git
-   cd youtube-automation-agent
-   npm install
-   ```
-
-2. **Configure your credentials**
-   ```bash
-   # Copy example files
-   cp .env.example .env
-   cp config/credentials.example.json config/credentials.json
-   
-   # Run interactive setup
-   npm run setup
-   ```
-   
-   The setup wizard will help you:
-   - Get YouTube API credentials (step-by-step guide included)
-   - Choose and configure AI provider
-   - Set your channel preferences
-   - Configure automation schedule
-
-3. **Start the system**
-   ```bash
-   npm start
-   ```
-
-4. **Access the dashboard**
-   Open http://localhost:3456 in your browser
-
-## 🎯 Use Cases
-
-- **Educational Channels**: Automate tutorial and explainer videos
-- **News Channels**: Auto-generate daily news summaries
-- **Story Channels**: Create animated story content
-- **Gaming Channels**: Generate game guides and tips
-- **Tech Channels**: Automate product reviews and comparisons
-- **Kids Content**: Create educational kids videos
-- **Meditation/Relaxation**: Generate ambient content
-- **Compilation Channels**: Automate "Top 10" style videos
-
-## 🔧 Configuration
-
-### Getting Your API Keys (Step-by-Step)
-
-#### Option 1: YouTube Data API (Required - FREE)
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Click "Create Project" (name it "YouTube Automation")
-3. In the left menu, go to "APIs & Services" → "Library"
-4. Search for "YouTube Data API v3" and click "Enable"
-5. Go to "Credentials" → "Create Credentials" → "OAuth client ID"
-6. Choose "Desktop app" as application type
-7. Download the JSON file and save as `config/credentials.json`
-
-**Visual Guide**: [YouTube API Setup Tutorial](https://developers.google.com/youtube/v3/getting-started)
-
-#### Option 2A: OpenAI API (Recommended for Quality)
-1. Visit [OpenAI Platform](https://platform.openai.com/)
-2. Click "API Keys" in sidebar
-3. Click "Create new secret key"
-4. Copy key to `.env` file as `OPENAI_API_KEY`
-5. Add $5-10 credits to get started
-
-**Pricing**: ~$0.01 per 1K tokens (approx 750 words)
-
-#### Option 2B: Google Gemini API (FREE Alternative)
-1. Visit [Google AI Studio](https://makersuite.google.com/)
-2. Click "Get API Key"
-3. Create API key for new or existing project
-4. Copy key to `.env` file as `GEMINI_API_KEY`
-
-**Pricing**: FREE for 60 requests/minute, perfect for most users!
-
-### Environment Variables
-
-```env
-# Core Settings
-NODE_ENV=production
-PORT=3456
-LOG_LEVEL=info
-
-# AI Provider (choose one)
-OPENAI_API_KEY=your-key-here
-# OR
-GEMINI_API_KEY=your-key-here
-
-# YouTube Settings
-YOUTUBE_REGION=US
-DEFAULT_PRIVACY_STATUS=public
-
-# Content Settings
-CHANNEL_NAME=Your Channel Name
-TARGET_AUDIENCE=Your target audience
-POSTING_FREQUENCY=daily
+```js
+const { renderVideo } = require('./utils/render-video');
+const result = await renderVideo({
+  images: ['opening.png', 'detail.jpg'], narration: 'voice.wav',
+  portrait: true, output: 'preview.mp4'
+});
 ```
 
-## 🚦 First Run Tutorial
+The renderer fits each image to the frame, divides narration time across the scenes, encodes H.264/AAC and decodes both tracks before returning a SHA-256 checksum. The destination must be new. Missing images or narration stop the render. For jobs that use `ProductionManagementAgent`, supply a reviewed script from `ScriptWriterAgent`. Trusted Node callers can provide the local assets in `media: { images, narration, portrait }`.
 
-After setup, here's how to generate your first video:
+## Review a video
 
-```bash
-# Test content generation
-npm run test
+Create a private file named `episode.review.json`. Supply the actual channel ID, title, description and audience and disclosure decisions. This example is illustrative.
 
-# Generate a single video manually
-curl -X POST http://localhost:3456/generate \
-  -H "Content-Type: application/json" \
-  -d '{"topic": "Top 10 Life Hacks", "style": "listicle"}'
-
-# Start full automation
-npm start
-```
-
-## 📋 Daily Usage
-
-### Automation Schedule
-Once configured, the system runs automatically:
-
-- **6:00 AM**: Generates new content (strategy, script, thumbnail, SEO)
-- **Every 15 minutes**: Processes publishing queue
-- **9:00 AM**: Collects analytics data
-- **10:00 PM**: Runs optimization tasks
-- **Weekly**: Strategy review and performance analysis
-
-### Manual Operations
-
-#### Generate Content Immediately
-```bash
-curl -X POST http://localhost:3456/generate \
-  -H "Content-Type: application/json" \
-  -d '{"topic": "Your Topic", "style": "tutorial"}'
-```
-
-#### View Schedule
-```bash
-curl http://localhost:3456/schedule
-```
-
-#### Get Analytics
-```bash
-curl http://localhost:3456/analytics
-```
-
-## 🛠️ Customization Guide
-
-### Switching AI Providers
-
-To use Claude instead of OpenAI:
-
-```javascript
-// utils/ai-service.js
-class ClaudeAIService {
-  async generateContent(prompt) {
-    return await anthropic.complete({
-      model: 'claude-3-sonnet',
-      prompt: prompt,
-      max_tokens: 1000
-    });
-  }
+```json
+{
+  "channelId": "UC1234567890123456789012",
+  "title": "An original demonstration",
+  "description": "A short walkthrough using our own footage.",
+  "madeForKids": false,
+  "containsSyntheticMedia": true
 }
 ```
 
-### Adding Custom Content Types
-
-```javascript
-// agents/content-strategy-agent.js
-const contentTypes = {
-  'podcast': {
-    duration: '10-15 minutes',
-    style: 'conversational',
-    thumbnail: 'podcast-style'
-  },
-  // Add your custom type here
-};
+```sh
+node private-video.js inspect preview.mp4 episode.review.json
 ```
 
-## 🏗️ Architecture
+Watch the entire video. Verify facts, rights, offer links, AI disclosures and audience designation. After approval, add the printed digest as `approvedDigest` in the private JSON file. This checksum binds the approved content, metadata and channel. Only a trusted operator or authenticated application may authorize an upload. A checksum alone cannot establish the identity of the reviewer.
 
-### Agent Communication Flow
-```
-Content Strategy Agent
-         ↓
-Script Writer Agent
-         ↓
-Thumbnail Designer Agent → Production Management Agent
-         ↓                           ↓
-SEO Optimizer Agent → Publishing & Scheduling Agent
-         ↓                           ↓
-Analytics & Optimization Agent ← YouTube Upload
-```
+## Upload privately
 
-### File Structure
-```
-youtube-automation-agent/
-├── agents/                 # AI agent implementations
-├── config/                 # Configuration files
-├── database/              # Database management
-├── data/                  # Generated content and assets
-├── logs/                  # Application logs
-├── schedules/             # Automation schedulers
-├── utils/                 # Utility functions
-├── workflows/             # Content workflows
-└── uploads/               # Temporary upload files
+Use a trusted local machine with a persistent data directory. Install the locked dependencies with `npm ci`. Configure OAuth through the existing credential manager in `utils/credential-manager.js`. Ensure the client can read the authorized channel and private videos and upload videos. Keep `config/credentials.json`, `config/tokens.json`, private source assets and review decisions outside version control and protected on disk. The JSON credential files contain plaintext secrets.
+
+Choose one of the following commands.
+
+```sh
+# Send a reviewed external render to the approved channel now.
+node private-video.js upload preview.mp4 episode.review.json
+
+# Or approve an existing queue entry for the scheduler.
+node private-video.js approve SCHEDULE_ID episode.review.json
 ```
 
-## 🔒 Security & Privacy
+For integration from Node, call `inspectVideo(path)`, `reviewDigest({ videoSha256, channelId, title, description, madeForKids, containsSyntheticMedia })` and `uploadPrivate({ youtube, videoPath, channelId, title, description, madeForKids, containsSyntheticMedia, approvedDigest, receiptDir })` from `utils/private-upload.js`. Pass an OAuth-authorized Google YouTube v3 client and a persistent shared receipt directory. Only trusted code should supply file paths. Store the reviewed digest with the operator identity and approved revision in your own access-controlled review system.
 
-- All API keys are stored locally in encrypted configuration
-- No content is sent to external services except configured APIs
-- Local database with automatic backups
-- Rate limiting to respect API quotas
-- Error logging without sensitive data exposure
+The uploader checks the OAuth channel, sends only a verified snapshot, then reads the exact video ID back to check channel, privacy and processing state. A result with `uploadStatus: "uploaded"` still needs processing. Check the cut, thumbnail and draft captions in Studio. The adapter sends only the video and approved fields. It leaves sidecar files local for review.
 
-## 📈 Performance Optimization
+## Generate from reviewed copy
 
-### Content Strategy
-- **Trend Analysis**: Real-time monitoring of trending topics
-- **Competitor Research**: Automated analysis of successful channels
-- **Audience Insights**: Performance-based audience targeting
-- **Seasonal Optimization**: Content timing based on seasonal trends
+The local dashboard and scheduler use one operator-selected file. They never invent a script from a topic. Existing MP4s and the offline renderer above can skip this step.
 
-### Technical Optimization
-- **Thumbnail A/B Testing**: Automatic testing of different designs
-- **Title Optimization**: SEO-optimized titles with power words
-- **Publishing Time**: Data-driven optimal scheduling
-- **Keyword Research**: Performance-based keyword optimization
+1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact copy to be spoken, with no bracketed placeholders.
+2. Run `node private-video.js inspect-script script.review.json` and review every field. After approval, add the printed digest as `approvedScriptDigest` in that file.
+3. Configure YouTube and OpenAI credentials. Set `REVIEWED_SCRIPT_FILE` to the absolute path in the project’s `.env` and run `npm start`. The loopback dashboard can trigger generation but cannot set the file, approve a review or publish. Both manual and scheduled rendering can incur provider charges.
+4. To enable the daily check at 06:00 server time, set `ENABLE_DAILY_GENERATION=true`. Restart after changing settings. Process variables take precedence over `.env`, then the saved channel configuration supplies missing values. The preferred upload time uses the server time zone.
+5. Review the resulting MP4 separately. The queue checks for approved private uploads every 15 minutes.
 
-## 🌟 Success Stories
+Each script digest gets one paid generation attempt per database. Before retrying an interrupted attempt, stop the scheduler and reconcile provider charges and existing files. Only an operator can clear the corresponding `generation:<digest>` key in the SQLite `settings` table. Upload receipts are independent and must be retained.
 
-- **Educational Channel**: 50K subscribers in 3 months
-- **Story Channel**: 1M+ views per month on autopilot
-- **News Channel**: 24/7 automated news coverage
-- **Kids Channel**: $5K/month ad revenue, fully automated
+## Queue and recovery
 
-## ❓ Frequently Asked Questions
+Legacy unreviewed entries are held. Re-render old simulated outputs before reviewing. The dashboard uses only recent reports marked as retrieved from YouTube. If reports are missing or inaccessible, metrics are unavailable. The local score uses observed views, retention and engagement.
 
-**Q: Do I need coding knowledge?**
-A: No! Just follow the setup wizard and you're ready to go.
+All senders for a given channel must share one durable filesystem supporting exclusive file creation and atomic rename. The default receipt directory is `data/private-uploads/`. Do not rotate or delete receipts during normal operations.
 
-**Q: Can I use this for multiple channels?**
-A: Yes! Run multiple instances with different configurations.
+- An accepted video ID is stored before readback. Repeating the same submission only checks that ID.
+- A changed review or different title for the same submitted file is blocked. Edit the existing upload in Studio.
+- An unresolved claim or a queue entry left in `uploading` needs manual reconciliation with the actual channel. Do not blindly resubmit. If no upload exists, retain a backup of the claim before an operator resets the attempt.
+- After a failed attempt, reapprove the exact review to retry validation or readback. Reverting code alone does not remove private uploads. Stop the scheduler first and keep the receipts and database together.
 
-**Q: Is this against YouTube ToS?**
-A: No, as long as you create original content and follow YouTube guidelines.
+References include the YouTube API documentation for [inserting videos](https://developers.google.com/youtube/v3/docs/videos/insert) and [reading a private video](https://developers.google.com/youtube/v3/docs/videos/list).
 
-**Q: How much does it cost to run?**
-A: Can be completely FREE with Gemini, or ~$10-50/month with OpenAI.
+## License
 
-**Q: Can I customize the content style?**
-A: Yes! Full control over tone, style, topics, and format.
-
-## 🆘 Troubleshooting
-
-### Common Issues
-
-#### "YouTube API quota exceeded"
-- Check your Google Cloud Console quotas
-- Implement additional rate limiting if needed
-- Consider upgrading your quota limits
-
-#### "Content generation failed"
-- Verify AI service API keys and credits
-- Check internet connectivity
-- Review error logs in `logs/` directory
-
-#### "Publishing failed"
-- Confirm YouTube OAuth tokens are valid
-- Check video file sizes and formats
-- Verify channel permissions
-
-### Debug Mode
-Enable detailed logging:
-```bash
-NODE_ENV=development DEBUG_MODE=true npm start
-```
-
-### Health Check
-```bash
-curl http://localhost:3456/health
-```
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests for new functionality
-5. Submit a pull request
-
-### Development Setup
-```bash
-git clone <your-fork>
-cd youtube-automation-agent
-npm install
-npm run dev
-```
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- **OpenAI** for GPT models
-- **Google** for YouTube Data API and Gemini
-- **YouTube Creator Community** for inspiration and feedback
-
-## 📞 Support
-
-- **Issues**: [GitHub Issues](https://github.com/darkzOGx/youtube-automation-agent/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/darkzOGx/youtube-automation-agent/discussions)
-- **Wiki**: [Setup Guides & Tutorials](https://github.com/darkzOGx/youtube-automation-agent/wiki)
-
-## 🚀 Get Started in 10 Minutes!
-
-```bash
-# Quick start commands
-git clone https://github.com/darkzOGx/youtube-automation-agent.git
-cd youtube-automation-agent
-npm install
-npm run setup
-npm start
-```
-
-**⭐ Star this repository if it helps you automate your YouTube success!**
-
-**🔔 Watch this repo to get notified of new features and updates!**
-
----
-
-**⚠️ Disclaimer**: This tool is designed for legitimate content creation. Please comply with YouTube's Terms of Service and Community Guidelines. The creators are not responsible for any misuse of this software.
-
-*Built with ❤️ by the community. Making YouTube automation accessible to everyone.*
+[MIT](LICENSE)

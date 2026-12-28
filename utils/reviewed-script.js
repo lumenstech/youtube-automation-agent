@@ -1,0 +1,36 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const fs = require('node:fs/promises');
+
+// This file is chosen by the machine operator. The HTTP interface cannot supply copy,
+// a path or an approval. Upload approval is separate and binds the final MP4.
+function scriptDigest({ title, description, narration } = {}) {
+  if (typeof title !== 'string' || !title.trim() || [...title].length > 100 ||
+      typeof description !== 'string' || Buffer.byteLength(description) > 5000 ||
+      typeof narration !== 'string' || !narration.trim() ||
+      /[<>\x00]/.test(title + description) ||
+      [title, description, narration].some(s => /\x00|\[[^\]]*\]|\{\{|\}\}|\b(?:TBD|TODO)\b/i.test(s))) {
+    throw new Error('Invalid script or unfilled placeholder');
+  }
+  return createHash('sha256').update(JSON.stringify([
+    'reviewed-script-v1', title, description, narration
+  ])).digest('hex');
+}
+
+function verifyScript(source) {
+  if (scriptDigest(source) !== source.approvedScriptDigest) {
+    throw new Error('Script requires approval for this exact copy');
+  }
+  return source.narration;
+}
+
+async function loadReviewedScript() {
+  if (!process.env.REVIEWED_SCRIPT_FILE) throw new Error('Configure REVIEWED_SCRIPT_FILE before generation');
+  const source = JSON.parse(await fs.readFile(process.env.REVIEWED_SCRIPT_FILE, 'utf8'));
+  verifyScript(source);
+  const { title, description, narration, approvedScriptDigest } = source;
+  return Object.freeze({ title, description, narration, approvedScriptDigest });
+}
+
+module.exports = { scriptDigest, verifyScript, loadReviewedScript };

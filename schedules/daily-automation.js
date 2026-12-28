@@ -1,4 +1,4 @@
-const cron = require('node-cron');
+const { generateReviewedContent } = require('../agents/script-writer-agent');
 const { Logger } = require('../utils/logger');
 
 class DailyAutomation {
@@ -23,10 +23,11 @@ class DailyAutomation {
   }
 
   async setupScheduledTasks() {
+    const cron = require('node-cron');
     // Daily content generation at 6:00 AM
     this.scheduledTasks.set('daily-content-generation', 
       cron.schedule('0 6 * * *', async () => {
-        if (this.isEnabled) {
+        if (this.isEnabled && process.env.ENABLE_DAILY_GENERATION === 'true') {
           await this.runDailyContentGeneration();
         }
       }, { scheduled: false })
@@ -98,44 +99,10 @@ class DailyAutomation {
         return;
       }
 
-      // Generate content strategy
-      const strategy = await this.agents.strategy.generateContentStrategy();
-      this.logger.info(`Generated strategy: ${strategy.topic}`);
-
-      // Generate script
-      const script = await this.agents.scriptWriter.generateScript(strategy);
-      this.logger.info(`Generated script: ${script.title}`);
-
-      // Generate thumbnail
-      const thumbnail = await this.agents.thumbnailDesigner.generateThumbnail(script);
-      this.logger.info('Generated thumbnail');
-
-      // Optimize SEO
-      const seoData = await this.agents.seoOptimizer.optimize(script, strategy);
-      this.logger.info('Completed SEO optimization');
-
-      // Process through production
-      const productionData = await this.agents.production.processContent({
-        strategy,
-        script,
-        thumbnail,
-        seo: seoData
-      });
-      this.logger.info(`Production completed: ${productionData.id}`);
-
-      // Schedule for publishing
-      await this.agents.publishing.scheduleContent(productionData);
-      this.logger.info('Content scheduled for publishing');
-
+      const result = await generateReviewedContent(this.agents, this.db);
       timer.end();
-      this.logger.success('Daily content generation completed successfully');
-
-      // Log the event
-      await this.logAutomationEvent('daily_content_generation', 'success', {
-        contentId: productionData.id,
-        topic: strategy.topic,
-        scheduledFor: productionData.scheduledPublishTime
-      });
+      this.logger.success('Video awaiting review');
+      await this.logAutomationEvent('daily_content_generation', 'success', result);
 
     } catch (error) {
       this.logger.error('Daily content generation failed:', error);
@@ -160,7 +127,7 @@ class DailyAutomation {
     }
 
     // Check posting frequency settings
-    const frequency = await this.db.getSetting('posting_frequency') || 'daily';
+    const frequency = await this.db.getSetting('posting_frequency') || process.env.POSTING_FREQUENCY || 'daily';
     const lastGeneration = await this.db.getSetting('last_content_generation');
     
     if (lastGeneration) {
@@ -190,10 +157,10 @@ class DailyAutomation {
       const published = await this.agents.publishing.processPublishQueue();
       
       if (published > 0) {
-        this.logger.info(`Published ${published} videos from queue`);
+        this.logger.info(`Confirmed ${published} private uploads from queue`);
         
         await this.logAutomationEvent('queue_processing', 'success', {
-          publishedCount: published
+          privateUploadCount: published
         });
       }
     } catch (error) {
@@ -250,6 +217,8 @@ class DailyAutomation {
       // Analyze performance of last week's content
       const weeklyAnalytics = await this.agents.analytics.getRecentAnalytics(7);
       
+      if (!weeklyAnalytics.available) return;
+
       // Update content strategy based on performance
       if (weeklyAnalytics.topPerformers.length > 0) {
         const bestPerformingTopics = weeklyAnalytics.topPerformers
@@ -460,7 +429,7 @@ class DailyAutomation {
 
   async logAutomationEvent(eventType, status, data = {}) {
     await this.db.executeQuery(
-      'INSERT INTO automation_events (event_type, status, data, created_at) VALUES (?, ?, ?, datetime("now"))',
+      'INSERT INTO automation_events (event_type, status, data) VALUES (?, ?, ?)',
       [eventType, status, JSON.stringify(data)]
     );
   }

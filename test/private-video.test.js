@@ -1,0 +1,348 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { promisify } = require('node:util');
+const exec = promisify(require('node:child_process').execFile);
+const { DatabaseSync } = require('node:sqlite');
+const { inspectVideo, uploadPrivate, reviewDigest } = require('../utils/private-upload');
+const { renderVideo } = require('../utils/render-video');
+
+// Silence the application's file logger, leaving media and queue logic intact.
+const logger = require.resolve('../utils/logger');
+require.cache[logger] = { loaded: true, exports: { Logger: class {
+  info() {} error() {} success() {} warn() {} startTimer() { return { end() {} }; }
+} } };
+const { Database } = require('../database/db');
+const { DailyAutomation } = require('../schedules/daily-automation');
+const { PublishingSchedulingAgent } = require('../agents/publishing-scheduling-agent');
+const { ProductionManagementAgent } = require('../agents/production-management-agent');
+
+const { scriptDigest } = require('../utils/reviewed-script');
+const { ScriptWriterAgent, generateReviewedContent } = require('../agents/script-writer-agent');
+const { ContentStrategyAgent } = require('../agents/content-strategy-agent');
+const { SEOOptimizerAgent } = require('../agents/seo-optimizer-agent');
+const { AnalyticsOptimizationAgent } = require('../agents/analytics-optimization-agent');
+const { restoreChannelSettings, nextUploadTime } = require('../utils/channel-settings');
+const source = { title: 'Review the measurement', description: 'Read the scale.', narration: 'Check the mark.' };
+const signed = { ...source, approvedScriptDigest: scriptDigest(source) };
+const review = { channelId: 'UC1234567890123456789012', title: 'Draft',
+  description: 'Review me', madeForKids: false, containsSyntheticMedia: true };
+const id = 'vTest123456';
+let directory, videoPath, proof, narration, images, approvedDigest;
+const temporary = name => path.join(directory, name);
+test.before(async () => {
+  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'test-video-'));
+  videoPath = temporary('one video.mp4');
+  narration = temporary('speech.wav');
+  images = [temporary('first picture.png'), temporary('second.png')];
+  for (const [index, image] of images.entries()) {
+    await exec('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+      'color=c=' + (index ? 'blue' : 'red') + ':s=480x360:d=1', '-threads', '1', '-frames:v', '1', image]);
+  }
+  await exec('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono',
+    '-t', '1', narration]);
+  proof = await renderVideo({ images, narration, output: videoPath, portrait: true });
+  approvedDigest = reviewDigest({ ...review, videoSha256: proof.sha256 });
+});
+test.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+function fixture(name) {
+  const options = { ...review, approvedDigest, videoPath, receiptDir: temporary(name) };
+  const calls = [];
+  options.youtube = {
+    channels: { list: async () => ({ data: { items: [{ id: review.channelId }] } }) },
+    videos: {
+      insert: async (request, config) => {
+        const chunks = [];
+        for await (const chunk of request.media.body) chunks.push(chunk);
+        calls.push({ request, config, bytes: Buffer.concat(chunks) });
+        return { data: { id } };
+      },
+      list: async () => ({ data: { items: [{ id, snippet: { channelId: review.channelId },
+        status: { privacyStatus: 'private', uploadStatus: 'processed' } }] } })
+    }
+  };
+  return { options, calls };
+}
+
+test('renders synchronized portrait audio + video, protects existing outputs and rejects placeholders', async () => {
+  assert.equal(proof.width, 1080);
+  assert.equal(proof.height, 1920);
+  assert.equal(proof.duration, 1);
+  await assert.rejects(renderVideo({ images, narration, output: videoPath }), { code: 'EEXIST' });
+  await assert.rejects(renderVideo({ images: ['missing.info'], narration, output: videoPath }));
+  assert.deepEqual(await inspectVideo(videoPath), proof);
+  const file = temporary('fake.mp4');
+  await fs.writeFile(file, JSON.stringify({ simulated: true }));
+  for (const invalid of [file, 'sim.mp4.assembly.json', 'draft.placeholder', 'audio.info']) {
+    await assert.rejects(inspectVideo(invalid));
+  }
+  await fs.writeFile(file, (await fs.readFile(videoPath)).subarray(0, proof.size / 2));
+  await assert.rejects(inspectVideo(file));
+  await exec('ffmpeg', ['-v', 'error', '-i', videoPath, '-an', '-c:v', 'copy', '-y', file]);
+  await assert.rejects(inspectVideo(file), /synchronized/);
+});
+
+test('fragmented browser-style MP4 validates and streams the reviewed bytes privately', async () => {
+  const file = temporary('browser.mp4');
+  await exec('ffmpeg', ['-v', 'error', '-nostdin', '-i', videoPath, '-c', 'copy',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', file]);
+  const fragment = await inspectVideo(file);
+  assert.equal(fragment.width, proof.width);
+  assert.equal(fragment.height, proof.height);
+  assert.ok(Math.abs(fragment.duration - proof.duration) < 0.5);
+  const { options, calls } = fixture('fragmented');
+  await uploadPrivate({ ...options, videoPath: file,
+    approvedDigest: reviewDigest({ ...review, videoSha256: fragment.sha256 }) });
+  assert.equal(calls.length, 1);
+  const bytes = await fs.readFile(file);
+  assert.deepEqual(calls[0].bytes, bytes);
+  await fs.writeFile(file, bytes.subarray(0, Math.floor(bytes.length / 2)));
+  await assert.rejects(inspectVideo(file));
+});
+
+test('requires exact review and a single matching channel', async () => {
+  const { options, calls } = fixture('fail-closed');
+  for (const change of [{ simulated: true }, { approvedDigest: undefined }, { title: 'changed' },
+    { description: 'edited' }, { madeForKids: true }, { containsSyntheticMedia: false },
+    { videoPath: 'draft.info' }]) {
+    await assert.rejects(uploadPrivate({ ...options, ...change }));
+  }
+  for (const items of [[], [{ id: 'unrelated' }], [{ id: review.channelId }, { id: 'other' }]]) {
+    options.youtube.channels.list = async () => ({ data: { items } });
+    await assert.rejects(uploadPrivate(options), /authorization/);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('sends the reviewed bytes privately exactly once, even across restarts', async () => {
+  const { options, calls } = fixture('happy');
+  const result = await uploadPrivate(options);
+  assert.equal(result.id, id);
+  assert.equal(result.replayed, false);
+  assert.equal((await uploadPrivate(options)).replayed, true);
+  assert.equal(calls.length, 1);
+  const { request, config, bytes } = calls[0];
+  assert.equal(config.retry, false);
+  assert.equal(request.notifySubscribers, false);
+  assert.equal(request.media.mimeType, 'video/mp4');
+  assert.deepEqual(bytes, await fs.readFile(videoPath));
+  assert.deepEqual(request.requestBody.status, { privacyStatus: 'private',
+    selfDeclaredMadeForKids: false, containsSyntheticMedia: true });
+  const edited = { ...options, title: 'Revised' };
+  edited.approvedDigest = reviewDigest({ ...edited, videoSha256: proof.sha256 });
+  await assert.rejects(uploadPrivate(edited), /different submission/);
+  assert.equal(calls.length, 1);
+});
+
+test('failed readback preserves the remote ID and repeats only the GET', async () => {
+  const { options, calls } = fixture('readback');
+  const list = options.youtube.videos.list;
+  for (const status of [{ privacyStatus: 'public' }, { privacyStatus: 'private', publishAt: 'later' },
+    { privacyStatus: 'private', uploadStatus: 'rejected' }]) {
+    options.youtube.videos.list = async () => ({ data: { items: [{ id, snippet: { channelId: review.channelId },
+      status: { uploadStatus: 'processed', ...status } }] } });
+    await assert.rejects(uploadPrivate(options), /readback failed/);
+  }
+  options.youtube.videos.list = list;
+  assert.equal((await uploadPrivate(options)).replayed, true);
+  assert.equal(calls.length, 1);
+});
+
+test('ambiguous insert and concurrent retries cannot double submit', async () => {
+  const { options } = fixture('ambiguous');
+  let count = 0;
+  options.youtube.videos.insert = async ({ media }) => {
+    count++;
+    for await (const chunk of media.body) assert.ok(chunk.length);
+    throw new Error('network timeout');
+  };
+  const results = await Promise.allSettled([uploadPrivate(options), uploadPrivate(options)]);
+  assert.ok(results.every(x => x.status === 'rejected'));
+  await assert.rejects(uploadPrivate(options), /outcome unknown/);
+  assert.equal(count, 1);
+});
+
+async function sqlite(t) {
+  const store = new DatabaseSync(':memory:');
+  t.after(() => store.close());
+  const db = new Database();
+  db.executeQuery = async (s, args = []) => store.prepare(s).run(...args);
+  db.getAllRows = async (s, args = []) => store.prepare(s).all(...args);
+  db.getRow = async (s, args = []) => store.prepare(s).get(...args);
+  await db.createTables();
+  return db;
+}
+
+test('production → SQLite review → restart → atomic queue claim → verified private receipt', async t => {
+  const db = await sqlite(t);
+  const { options, calls } = fixture('queue');
+  const production = new ProductionManagementAgent(db, {});
+  await production.initialize();
+  const script = await new ScriptWriterAgent(db).generateScript({ topic: source.title }, signed);
+  const item = await production.processContent({ media: { images, narration }, strategy: {
+    bestPublishTime: new Date(1).toISOString()
+  }, script, seo: {} });
+  t.after(async () => {
+    for (const file of [item.assets.script.originalPath, item.assets.script.ttsPath,
+      item.assets.finalVideo.path, item.assets.captions.path]) await fs.unlink(file);
+  });
+  const video = item.assets.finalVideo;
+  assert.equal(video.width, 1920);
+  const decision = { ...review, approvedDigest: reviewDigest({ ...review, videoSha256: video.sha256 }) };
+  const start = async () => {
+    const agent = new PublishingSchedulingAgent(db, { getYouTubeClient: () => options.youtube }, options);
+    await agent.initialize();
+    return agent;
+  };
+  const scheduler = await start();
+  const entry = await scheduler.scheduleContent(item);
+  assert.equal(entry.status, 'needs_review');
+  assert.equal(await scheduler.processPublishQueue(), 0);
+  await assert.rejects(scheduler.publishContent(item.id));
+  await assert.rejects(scheduler.approveContent(entry.id, { ...decision, title: 'Changed' }));
+  await scheduler.approveContent(entry.id, decision);
+  await scheduler.pauseScheduledContent(entry.id);
+  assert.equal(await scheduler.processPublishQueue(), 0);
+  await scheduler.resumeScheduledContent(entry.id);
+  const other = await start();
+  const counts = await Promise.all([scheduler.processPublishQueue(), other.processPublishQueue()]);
+  assert.equal(counts[0] + counts[1], 1);
+  assert.equal(await other.processPublishQueue(), 0);
+  assert.equal(calls.length, 1);
+  const saved = await db.getRow('SELECT * FROM publish_schedule WHERE id=?', [entry.id]);
+  assert.equal(saved.youtube_id, id);
+  assert.equal(saved.status, 'uploaded_private');
+  assert.equal(saved.published_at, null);
+  assert.equal(JSON.parse(saved.metadata).receipt.videoSha256, video.sha256);
+  const automation = new DailyAutomation({ publishing: other }, db);
+  await automation.logAutomationEvent('queue_processing', 'success', { privateUploadCount: 1 });
+  assert.equal((await db.getRow('SELECT COUNT(*) n FROM automation_events')).n, 1);
+});
+
+test('only approved local copy reaches generation, once per script, including scheduled runs', async t => {
+  const db = await sqlite(t);
+  const prior = process.env.REVIEWED_SCRIPT_FILE;
+  t.after(() => {
+    if (prior === undefined) delete process.env.REVIEWED_SCRIPT_FILE;
+    else process.env.REVIEWED_SCRIPT_FILE = prior;
+  });
+  delete process.env.REVIEWED_SCRIPT_FILE;
+  const agents = {
+    strategy: new ContentStrategyAgent(db, {}),
+    scriptWriter: new ScriptWriterAgent(db),
+    thumbnailDesigner: { generateThumbnail: async () => null },
+    seoOptimizer: new SEOOptimizerAgent(db),
+    production: new ProductionManagementAgent(db, {}),
+    publishing: new PublishingSchedulingAgent(db)
+  };
+  await agents.production.initialize();
+  const calls = [];
+  agents.production.aiVideoGenerator.generateVisualAssets = async prompt => {
+    calls.push(prompt);
+    return images;
+  };
+  agents.production.aiVideoGenerator.generateTTSAudio = async text => {
+    calls.push(text);
+    return narration;
+  };
+  await assert.rejects(generateReviewedContent(agents, db), /REVIEWED_SCRIPT_FILE/);
+  await assert.rejects(agents.scriptWriter.generateScript({ topic: 'Explainer' }), /REVIEWED_SCRIPT_FILE/);
+  const file = temporary('script.review.json');
+  process.env.REVIEWED_SCRIPT_FILE = file;
+  for (const change of [{ approvedScriptDigest: '' }, { title: 'Edited' }, { description: 'Edited' },
+    { narration: 'Unapproved' }, { narration: '[Specific case study]' }, { narration: '{{Person}}' }]) {
+    await fs.writeFile(file, JSON.stringify({ ...signed, ...change }));
+    await assert.rejects(generateReviewedContent(agents, db), /approval|placeholder/);
+  }
+  await fs.writeFile(file, JSON.stringify(signed));
+  const { stdout } = await exec(process.execPath, [path.resolve(__dirname, '../private-video.js'), 'inspect-script', file]);
+  assert.equal(JSON.parse(stdout).digest, signed.approvedScriptDigest);
+  await assert.rejects(generateReviewedContent(agents, db, 'Other'), /differs/);
+  const validScript = await agents.scriptWriter.generateScript({ topic: source.title });
+  const staleScript = { ...validScript, fullScript: 'Substituted after approval' };
+  await assert.rejects(agents.production.processContent({ script: staleScript }), /approval/);
+  assert.deepEqual(calls, []);
+  assert.equal((await db.getRow('SELECT COUNT(*) n FROM productions')).n, 0);
+  const scheduler = new DailyAutomation(agents, db);
+  await scheduler.runDailyContentGeneration();
+  const item = agents.production.pipeline.at(-1);
+  assert.equal(item?.status, 'ready');
+  t.after(async () => {
+    for (const file of [item.assets.script.originalPath, item.assets.script.ttsPath,
+      item.assets.finalVideo.path, item.assets.captions.path]) await fs.unlink(file);
+  });
+  const [entry] = await db.getPublishQueue();
+  assert.equal(entry.status, 'needs_review');
+  assert.equal(entry.metadata.seo.title, source.title);
+  assert.equal(entry.metadata.seo.description, source.description);
+  assert.equal(await fs.readFile(item.assets.script.ttsPath, 'utf8'), source.narration);
+  await assert.rejects(generateReviewedContent(agents, db), /already/);
+  await assert.rejects(db.claimScript(signed.approvedScriptDigest), /already/);
+  assert.deepEqual(calls, [source.title, source.narration]);
+});
+
+test('channel and scheduling settings survive a restart and privacy remains private', async t => {
+  const env = { DEFAULT_PRIVACY_STATUS: 'public', WEBSITE_URL: 'https://example.com' };
+  restoreChannelSettings({ channel: { channelName: 'Example', defaultPrivacy: 'public', websiteUrl: 'old' },
+    content: { postingFrequency: 'weekly', preferredPostTime: '10:42', competitorChannels: ['a', 'b'] } }, env);
+  assert.equal(env.DEFAULT_PRIVACY_STATUS, 'private');
+  assert.equal(env.WEBSITE_URL, 'https://example.com');
+  assert.equal(env.CHANNEL_NAME, 'Example');
+  assert.equal(env.COMPETITOR_CHANNELS, 'a,b');
+  const now = new Date(2026, 5, 10, 11);
+  const next = new Date(nextUploadTime(env.PREFERRED_POST_TIME, now));
+  assert.deepEqual([next.getDate(), next.getHours(), next.getMinutes()], [11, 10, 42]);
+  assert.throws(() => nextUploadTime('25:00'), /Invalid/);
+  const db = await sqlite(t);
+  const prior = process.env.POSTING_FREQUENCY;
+  t.after(() => {
+    if (prior === undefined) delete process.env.POSTING_FREQUENCY;
+    else process.env.POSTING_FREQUENCY = prior;
+  });
+  process.env.POSTING_FREQUENCY = env.POSTING_FREQUENCY;
+  await db.setSetting('last_content_generation', new Date(Date.now() - 2 * 86400000).toISOString());
+  const scheduler = new DailyAutomation({ publishing: new PublishingSchedulingAgent(db) }, db);
+  assert.equal(await scheduler.shouldGenerateContentToday(), false);
+});
+
+test('failed, empty and legacy simulated analytics stay unavailable, real reports survive restart', async t => {
+  const db = await sqlite(t);
+  const agent = new AnalyticsOptimizationAgent(db);
+  agent.youtube = { videos: { list: async () => ({ data: { items: [{
+    snippet: { title: 'Draft', description: 'Details' }, contentDetails: { duration: 'PT10S' },
+    statistics: { viewCount: '52', likeCount: '3', commentCount: '1' }
+  }] } }) } };
+  const reports = { query: async () => { throw new Error('Provider error'); } };
+  agent.youtubeAnalytics = { reports };
+  await assert.rejects(agent.analyzeVideoPerformance(id), /unavailable/);
+  assert.equal(await agent.getDemographicsAnalytics(id), null);
+  assert.equal(await agent.analyzeThumbnailPerformance(id), null);
+  reports.query = async () => ({ data: { rows: [] } });
+  await assert.rejects(agent.analyzeVideoPerformance(id), /unavailable/);
+  assert.equal((await db.getRow('SELECT COUNT(*) n FROM analytics_reports')).n, 0);
+  await db.executeQuery("INSERT INTO analytics_reports(id, video_id, analytics_data) VALUES ('old', 'fake', '{}')");
+  await agent.loadHistoricalData();
+  assert.deepEqual(await agent.getRecentAnalytics(), {
+    available: false, totalVideos: null, averagePerformanceScore: null, topPerformers: [], insights: []
+  });
+  reports.query = async ({ metrics, dimensions }) => {
+    if (metrics === 'viewerPercentage' || metrics.startsWith('impressions')) throw new Error('Unavailable');
+    if (metrics.startsWith('estimatedMinutes')) return { data: { rows: [[3, 5, 50]] } };
+    return { data: { rows: [[dimensions === 'day' ? '2026-04-15' : 'SEARCH', 12]] } };
+  };
+  const report = await agent.analyzeVideoPerformance(id);
+  assert.equal(report.analytics.views.totalViews, 12);
+  assert.equal(report.thumbnailMetrics, null);
+  assert.equal(report.analytics.demographics, null);
+  const restart = new AnalyticsOptimizationAgent(db);
+  await restart.loadHistoricalData();
+  const summary = await restart.getRecentAnalytics();
+  assert.equal(summary.available, true);
+  assert.equal(summary.totalVideos, 1);
+  assert.equal(summary.averagePerformanceScore, report.performance.score);
+});

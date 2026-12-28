@@ -1,4 +1,3 @@
-const { google } = require('googleapis');
 const { Logger } = require('../utils/logger');
 
 class AnalyticsOptimizationAgent {
@@ -20,6 +19,7 @@ class AnalyticsOptimizationAgent {
 
   async setupAnalyticsAPI() {
     try {
+      const { google } = require('googleapis');
       const auth = this.credentials.getYouTubeAuth();
       this.youtubeAnalytics = google.youtubeAnalytics({ version: 'v2', auth });
       this.youtube = google.youtube({ version: 'v3', auth });
@@ -34,7 +34,11 @@ class AnalyticsOptimizationAgent {
     try {
       const history = await this.db.getAnalyticsHistory();
       history.forEach(record => {
-        this.performanceData.set(record.videoId, record);
+        // Old reports may contain simulated values. Only restore marked provider data,
+        // with the newest report per video (query is ordered newest first).
+        if (record.analytics?.source === 'youtube-analytics' && !this.performanceData.has(record.videoId)) {
+          this.performanceData.set(record.videoId, record);
+        }
       });
       this.logger.info(`Loaded ${this.performanceData.size} historical records`);
     } catch (error) {
@@ -72,17 +76,15 @@ class AnalyticsOptimizationAgent {
         analyzedAt: new Date().toISOString()
       };
       
-      // Store in performance data
-      this.performanceData.set(videoId, performanceReport);
-      
-      // Save to database
       await this.db.saveAnalyticsReport(performanceReport);
+      this.performanceData.set(videoId, performanceReport);
       
       this.logger.info(`Analysis complete. Performance score: ${performanceReport.performance.score}/100`);
       return performanceReport;
     } catch (error) {
-      this.logger.error(`Failed to analyze video ${videoId}:`, error);
-      throw error;
+      this.performanceData.delete(videoId);
+      this.logger.error('YouTube analytics unavailable');
+      throw new Error('YouTube analytics unavailable');
     }
   }
 
@@ -106,8 +108,8 @@ class AnalyticsOptimizationAgent {
       duration: video.contentDetails.duration,
       statistics: {
         viewCount: parseInt(video.statistics.viewCount) || 0,
-        likeCount: parseInt(video.statistics.likeCount) || 0,
-        commentCount: parseInt(video.statistics.commentCount) || 0
+        likeCount: Number.parseInt(video.statistics.likeCount, 10),
+        commentCount: Number.parseInt(video.statistics.commentCount, 10)
       }
     };
   }
@@ -133,6 +135,7 @@ class AnalyticsOptimizationAgent {
       ]);
       
       return {
+        source: 'youtube-analytics',
         period: { startDate, endDate },
         views: viewsData,
         watchTime: watchTimeData,
@@ -142,8 +145,7 @@ class AnalyticsOptimizationAgent {
         engagement: await this.calculateEngagementMetrics(videoId)
       };
     } catch (error) {
-      this.logger.error(`Failed to get analytics for ${videoId}:`, error);
-      return this.getSimulatedAnalytics(videoId);
+      throw new Error('YouTube analytics unavailable');
     }
   }
 
@@ -152,17 +154,16 @@ class AnalyticsOptimizationAgent {
       ids: 'channel==MINE',
       startDate,
       endDate,
-      metrics: 'views,impressions,impressionClickThroughRate',
+      metrics: 'views',
       dimensions: 'day',
       filters: `video==${videoId}`
     });
     
-    return {
-      totalViews: response.data.rows?.reduce((sum, row) => sum + row[1], 0) || 0,
-      totalImpressions: response.data.rows?.reduce((sum, row) => sum + row[2], 0) || 0,
-      averageCTR: this.calculateAverage(response.data.rows?.map(row => row[3]) || []),
-      dailyData: response.data.rows || []
-    };
+    const rows = response.data.rows;
+    if (!rows?.length || !rows.every(row => Number.isFinite(row[1]))) {
+      throw new Error('View data unavailable');
+    }
+    return { totalViews: rows.reduce((sum, row) => sum + row[1], 0), dailyData: rows };
   }
 
   async getWatchTimeAnalytics(videoId, startDate, endDate) {
@@ -174,7 +175,8 @@ class AnalyticsOptimizationAgent {
       filters: `video==${videoId}`
     });
     
-    const data = response.data.rows?.[0] || [0, 0, 0];
+    const data = response.data.rows?.[0];
+    if (!data || data.length !== 3 || !data.every(Number.isFinite)) throw new Error('Watch data unavailable');
     
     return {
       totalWatchTime: data[0] || 0,
@@ -211,7 +213,7 @@ class AnalyticsOptimizationAgent {
         primaryAudience: this.identifyPrimaryAudience(ageResponse.data.rows, genderResponse.data.rows)
       };
     } catch (error) {
-      return this.getSimulatedDemographics();
+      return null;
     }
   }
 
@@ -266,14 +268,14 @@ class AnalyticsOptimizationAgent {
     const videoDetails = await this.getVideoDetails(videoId);
     const stats = videoDetails.statistics;
     
-    const engagementRate = ((stats.likeCount + stats.commentCount) / stats.viewCount * 100).toFixed(2);
-    const likeRatio = (stats.likeCount / (stats.likeCount + (stats.dislikeCount || 0)) * 100).toFixed(2);
-    
+    if (!(stats.viewCount > 0) || !Number.isFinite(stats.likeCount) || !Number.isFinite(stats.commentCount)) {
+      throw new Error('Engagement data unavailable');
+    }
+    const engagementRate = (stats.likeCount + stats.commentCount) / stats.viewCount * 100;
     return {
-      engagementRate: parseFloat(engagementRate),
-      likeRatio: parseFloat(likeRatio),
+      engagementRate: Number(engagementRate.toFixed(2)),
       commentsPerView: (stats.commentCount / stats.viewCount * 100).toFixed(4),
-      engagementQuality: this.assessEngagementQuality(parseFloat(engagementRate))
+      engagementQuality: this.assessEngagementQuality(engagementRate)
     };
   }
 
@@ -288,7 +290,8 @@ class AnalyticsOptimizationAgent {
         filters: `video==${videoId}`
       });
       
-      const data = response.data.rows?.[0] || [0, 0];
+      const data = response.data.rows?.[0];
+      if (!data || data.length !== 2 || !data.every(Number.isFinite)) return null;
       
       const ctr = data[1] || 0;
       
@@ -299,12 +302,7 @@ class AnalyticsOptimizationAgent {
         recommendations: this.generateThumbnailRecommendations(ctr)
       };
     } catch (error) {
-      return {
-        impressions: 0,
-        clickThroughRate: 0,
-        ctrQuality: 'unknown',
-        recommendations: ['Unable to analyze thumbnail performance']
-      };
+      return null;
     }
   }
 
@@ -375,14 +373,14 @@ class AnalyticsOptimizationAgent {
     }
     
     // Thumbnail insights
-    if (thumbnailMetrics.clickThroughRate > 8) {
+    if (thumbnailMetrics?.clickThroughRate > 8) {
       insights.push({
         type: 'success',
         category: 'thumbnail',
         message: 'Thumbnail is highly effective at driving clicks',
         impact: 'high'
       });
-    } else if (thumbnailMetrics.clickThroughRate < 3) {
+    } else if (thumbnailMetrics?.clickThroughRate < 3) {
       insights.push({
         type: 'warning',
         category: 'thumbnail',
@@ -450,11 +448,6 @@ class AnalyticsOptimizationAgent {
     score += engagementScore;
     maxScore += 25;
     
-    // CTR score (20 points max)
-    const ctrScore = Math.min(20, analytics.views.averageCTR * 2);
-    score += ctrScore;
-    maxScore += 20;
-    
     const finalScore = Math.round((score / maxScore) * 100);
     
     return {
@@ -462,8 +455,7 @@ class AnalyticsOptimizationAgent {
       breakdown: {
         views: Math.round(viewsScore),
         retention: Math.round(retentionScore),
-        engagement: Math.round(engagementScore),
-        ctr: Math.round(ctrScore)
+        engagement: Math.round(engagementScore)
       },
       grade: this.getPerformanceGrade(finalScore)
     };
@@ -615,28 +607,10 @@ class AnalyticsOptimizationAgent {
     return recommendations;
   }
 
-  // Simulation methods for when API is not available
-  getSimulatedAnalytics(videoId) {
-    return {
-      views: { totalViews: Math.floor(Math.random() * 50000), averageCTR: Math.random() * 10 },
-      watchTime: { averageViewPercentage: Math.random() * 100 },
-      engagement: { engagementRate: Math.random() * 10 },
-      trafficSources: { sources: [{ source: 'SEARCH', percentage: '30' }] }
-    };
-  }
-
-  getSimulatedDemographics() {
-    return {
-      ageGroups: [['18-24', 30], ['25-34', 40], ['35-44', 20]],
-      gender: [['male', 60], ['female', 40]],
-      primaryAudience: 'Males 25-34'
-    };
-  }
-
   identifyPrimaryAudience(ageGroups, gender) {
-    const topAge = ageGroups?.[0]?.[0] || '25-34';
-    const topGender = gender?.[0]?.[0] || 'male';
-    return `${topGender}s ${topAge}`;
+    if (!ageGroups?.length || !gender?.length) return null;
+    const leading = rows => rows.reduce((a, b) => a[1] > b[1] ? a : b)[0];
+    return { ageGroup: leading(ageGroups), gender: leading(gender) };
   }
 
   calculateOrganicPercentage(sources) {
@@ -666,8 +640,9 @@ class AnalyticsOptimizationAgent {
       .sort((a, b) => new Date(b.analyzedAt) - new Date(a.analyzedAt));
     
     return {
-      totalVideos: recentReports.length,
-      averagePerformanceScore: this.calculateAverageScore(recentReports),
+      available: recentReports.length > 0,
+      totalVideos: recentReports.length || null,
+      averagePerformanceScore: recentReports.length ? this.calculateAverageScore(recentReports) : null,
       topPerformers: recentReports.slice(0, 5),
       insights: this.generateChannelInsights(recentReports)
     };
