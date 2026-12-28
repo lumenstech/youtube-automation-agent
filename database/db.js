@@ -408,14 +408,15 @@ class Database {
     if (changes !== 1) throw new Error('Queue entry changed or was claimed');
   }
 
-  async updateScheduleEntry(entry, previous = ['scheduled']) {
+  async updateScheduleEntry(entry, previous = ['scheduled'], expectedMetadata) {
     const placeholders = previous.map(() => '?').join(',');
+    const guard = expectedMetadata === undefined ? '' : ' AND metadata=? AND youtube_id IS NULL';
     const { changes } = await this.executeQuery(
       `UPDATE publish_schedule SET status=?, youtube_id=?, youtube_url=?, published_at=?,
-         error_message=?, publish_time=?, metadata=? WHERE id=? AND status IN (${placeholders})`,
+         error_message=?, publish_time=?, metadata=? WHERE id=? AND status IN (${placeholders})${guard}`,
       [entry.status, entry.youtubeId || null, entry.youtubeUrl || null,
         entry.publishedAt || null, entry.error || null, entry.publishTime,
-        JSON.stringify(entry.metadata), entry.id, ...previous]
+        JSON.stringify(entry.metadata), entry.id, ...previous, ...(guard ? [expectedMetadata] : [])]
     );
     if (changes !== 1) throw new Error('Queue entry changed');
   }
@@ -423,7 +424,7 @@ class Database {
   async getPublishQueue() {
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE status IN ('needs_review', 'scheduled', 'paused', 'failed')
+       WHERE status IN ('needs_review', 'scheduled', 'paused', 'failed', 'uploading')
        ORDER BY publish_time ASC`
     );
     
@@ -444,7 +445,7 @@ class Database {
     
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE (status IN ('needs_review','failed') OR (status IN ('scheduled','paused') AND datetime(publish_time) BETWEEN datetime('now') AND datetime(?)))
+       WHERE (status IN ('needs_review','failed','uploading') OR (status IN ('scheduled','paused') AND datetime(publish_time) BETWEEN datetime('now') AND datetime(?)))
        ORDER BY publish_time ASC`,
       [endDate.toISOString()]
     );
