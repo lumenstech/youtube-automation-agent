@@ -12,6 +12,7 @@ const { ProductionManagementAgent } = require('./agents/production-management-ag
 const { PublishingSchedulingAgent } = require('./agents/publishing-scheduling-agent');
 const { AnalyticsOptimizationAgent } = require('./agents/analytics-optimization-agent');
 const { DailyAutomation } = require('./schedules/daily-automation');
+const { mediaMode } = require('./utils/channel-settings');
 const chalk = require('chalk');
 
 class YouTubeAutomationAgent {
@@ -78,9 +79,11 @@ class YouTubeAutomationAgent {
       analytics: new AnalyticsOptimizationAgent(this.db, this.credentials)
     };
 
-    // Initialize each agent
     for (const [name, agent] of Object.entries(this.agents)) {
-      await agent.initialize();
+      if (mediaMode() === 'offline' && name === 'strategy') await agent.loadHistoricalData();
+      else if (mediaMode() === 'offline' && name === 'publishing') await agent.loadPublishQueue();
+      else if (mediaMode() === 'offline' && name === 'analytics') await agent.loadHistoricalData();
+      else await agent.initialize();
       this.logger.info(`✓ ${name} agent initialized`);
     }
   }
@@ -99,6 +102,7 @@ class YouTubeAutomationAgent {
       res.json({
         status: 'healthy',
         initialized: this.isInitialized,
+        mediaMode: mediaMode(),
         uptime: process.uptime(),
         agents: Object.keys(this.agents),
         timestamp: new Date().toISOString()

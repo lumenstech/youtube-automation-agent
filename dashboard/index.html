@@ -248,6 +248,7 @@
     
     <script>
         // Dashboard functionality
+        let mediaMode;
         async function loadDashboard() {
             try {
                 // Load system health
@@ -276,11 +277,13 @@
         }
         
         function updateSystemStatus(data) {
+            mediaMode = data.mediaMode;
             document.getElementById('system-status').textContent = data.status === 'healthy' ? '🟢' : '🔴';
             
             const overview = document.getElementById('system-overview');
             overview.innerHTML = `
                 <p><strong>Status:</strong> ${data.initialized ? 'Initialized' : 'Initializing'}</p>
+                <p>${mediaMode === 'offline' ? 'Local files only. YouTube disconnected.' : mediaMode === 'local' ? 'Local files and private YouTube uploads.' : 'Provider generation enabled. Charges can apply.'}</p>
                 <p><strong>Agents Active:</strong> ${data.agents ? data.agents.length : 0}/7</p>
                 <p><strong>Uptime:</strong> ${formatUptime(data.uptime)}</p>
                 <p><strong>Last Updated:</strong> ${new Date().toLocaleTimeString()}</p>
@@ -307,12 +310,14 @@
             for (const item of data.slice(0, 5)) {
                 const row = document.createElement('div');
                 row.className = 'schedule-item';
-                row.textContent = [item.metadata?.review?.title || item.title, item.status, item.id].join(' · ');
+                const held = mediaMode === 'offline' && item.status === 'scheduled';
+                const state = held ? 'Held offline' : item.status;
+                row.textContent = [item.metadata?.review?.title || item.title, state, new Date(item.publishTime).toLocaleString(), item.id].join(' · ');
                 schedule.appendChild(row);
             }
             const next = data.find(item => item.status === 'scheduled' && item.metadata?.review);
             document.getElementById('next-generation').textContent =
-                next ? new Date(next.publishTime).toLocaleString() : '—';
+                mediaMode === 'offline' ? 'Held offline' : next ? new Date(next.publishTime).toLocaleString() : '—';
             document.getElementById('recent-activity').textContent = data.length + ' pending entries';
         }
 
@@ -330,7 +335,8 @@
         }
         
         async function generateContent() {
-            if (confirm('Render the approved local script? This can incur provider charges.')) {
+            if (!mediaMode) return;
+            if (confirm(mediaMode === 'provider' ? 'Render the reviewed script using providers? Charges can apply.' : 'Render the reviewed script from local files?')) {
                 try {
                     const response = await fetch('/generate', {
                         method: 'POST',

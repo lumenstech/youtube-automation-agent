@@ -3,7 +3,7 @@ const path = require('path');
 const { google } = require('googleapis');
 const inquirer = require('inquirer');
 const chalk = require('chalk');
-const { restoreChannelSettings } = require('./channel-settings');
+const { restoreChannelSettings, mediaMode } = require('./channel-settings');
 const { Logger } = require('./logger');
 
 class CredentialManager {
@@ -71,104 +71,16 @@ class CredentialManager {
     return google.youtube({ version: 'v3', auth });
   }
 
-  // OpenAI API Setup
   async setupOpenAICredentials() {
-    console.log(chalk.cyan('\n🤖 OpenAI API Setup'));
-    console.log(chalk.gray('Get your API key from: https://platform.openai.com/api-keys'));
-    
-    const answers = await inquirer.prompt([
-      {
-        type: 'password',
-        name: 'apiKey',
-        message: 'Enter your OpenAI API Key:',
-        validate: input => input.startsWith('sk-') || 'Invalid OpenAI API key format'
-      },
-      {
-        type: 'list',
-        name: 'model',
-        message: 'Select your preferred model:',
-        choices: [
-          'gpt-4-turbo-preview',
-          'gpt-4',
-          'gpt-3.5-turbo',
-          'gpt-3.5-turbo-16k'
-        ],
-        default: 'gpt-4-turbo-preview'
-      }
-    ]);
-
-    this.credentials.openai = {
-      apiKey: answers.apiKey,
-      model: answers.model
-    };
-
+    if (this.credentials.openai?.apiKey || process.env.OPENAI_API_KEY) return;
+    const { apiKey } = await inquirer.prompt([{
+      type: 'password',
+      name: 'apiKey',
+      message: 'OpenAI key for images and speech in provider mode (usage charges may apply)',
+      validate: input => Boolean(input.trim()) || 'An API key is required for provider mode'
+    }]);
+    this.credentials.openai = { apiKey: apiKey.trim() };
     await this.saveCredentials();
-    console.log(chalk.green('✅ OpenAI credentials configured successfully!'));
-  }
-
-  // Google Gemini API Setup
-  async setupGeminiCredentials() {
-    console.log(chalk.cyan('\n💎 Google Gemini API Setup'));
-    console.log(chalk.gray('Get your API key from: https://makersuite.google.com/app/apikey'));
-    
-    const answers = await inquirer.prompt([
-      {
-        type: 'password',
-        name: 'apiKey',
-        message: 'Enter your Gemini API Key:',
-        validate: input => input.length > 0 || 'API key is required'
-      }
-    ]);
-
-    this.credentials.gemini = {
-      apiKey: answers.apiKey
-    };
-
-    await this.saveCredentials();
-    console.log(chalk.green('✅ Gemini credentials configured successfully!'));
-  }
-
-  // Azure Speech Services (TTS)
-  async setupAzureSpeechCredentials() {
-    console.log(chalk.cyan('\n🎙️  Azure Speech Services Setup'));
-    console.log(chalk.gray('Create a Speech service in Azure Portal'));
-    
-    const answers = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'subscriptionKey',
-        message: 'Enter your Azure Speech subscription key:',
-        validate: input => input.length > 0 || 'Subscription key is required'
-      },
-      {
-        type: 'input',
-        name: 'region',
-        message: 'Enter your Azure region:',
-        default: 'eastus'
-      },
-      {
-        type: 'list',
-        name: 'voice',
-        message: 'Select preferred voice:',
-        choices: [
-          'en-US-JennyNeural',
-          'en-US-GuyNeural',
-          'en-US-AriaNeural',
-          'en-US-DavisNeural',
-          'en-US-AmberNeural'
-        ],
-        default: 'en-US-JennyNeural'
-      }
-    ]);
-
-    this.credentials.azureSpeech = {
-      subscriptionKey: answers.subscriptionKey,
-      region: answers.region,
-      voice: answers.voice
-    };
-
-    await this.saveCredentials();
-    console.log(chalk.green('✅ Azure Speech credentials configured successfully!'));
   }
 
   // Channel Configuration
@@ -281,6 +193,8 @@ class CredentialManager {
 
   // Validation methods
   async validateAll() {
+    const mode = mediaMode();
+    if (mode === 'offline') return true;
     try {
       await this.loadCredentials();
       await this.loadTokens();
@@ -288,12 +202,15 @@ class CredentialManager {
       return false;
     }
 
-    const requiredCredentials = ['youtube', 'openai'];
+    const requiredCredentials = mode === 'provider' ? ['youtube', 'openai'] : ['youtube'];
     const missing = [];
 
     for (const service of requiredCredentials) {
       if (service === 'youtube' && this.privateYouTube) continue;
-      if (service === 'openai' && process.env.OPENAI_API_KEY) continue;
+      if (service === 'openai') {
+        if (!this.credentials.openai?.apiKey && !process.env.OPENAI_API_KEY) missing.push(service);
+        continue;
+      }
       if (!this.credentials[service]) {
         missing.push(service);
       }
@@ -318,9 +235,9 @@ class CredentialManager {
     
     const results = {
       youtube: false,
-      openai: false,
-      azureSpeech: false
+      openai: false
     };
+    if (mediaMode() === 'offline') return results;
 
     // Test YouTube API
     try {
@@ -337,19 +254,18 @@ class CredentialManager {
     }
 
     // Test OpenAI API
-    if (this.credentials.openai) {
+    const apiKey = this.credentials.openai?.apiKey || process.env.OPENAI_API_KEY;
+    if (mediaMode() === 'provider' && apiKey) {
       try {
         const OpenAI = require('openai');
-        const openai = new OpenAI({
-          apiKey: this.credentials.openai.apiKey,
-        });
+        const openai = new OpenAI({ apiKey });
         
         await openai.models.list();
         results.openai = true;
         console.log(chalk.green('✅ OpenAI API connection successful'));
       } catch (error) {
         console.log(chalk.red('❌ OpenAI API connection failed'));
-        this.logger.error('OpenAI API test failed:', error);
+        this.logger.error('OpenAI API test failed');
       }
     }
 
@@ -358,6 +274,10 @@ class CredentialManager {
 
   // Setup wizard
   async runSetupWizard() {
+    if (mediaMode() === 'offline') {
+      console.log('Offline preparation uses local media only. No accounts are required.');
+      return;
+    }
     await this.loadCredentials();
     await this.loadTokens();
     console.log(chalk.cyan.bold('\n🚀 YouTube Automation Agent Setup Wizard'));
@@ -365,8 +285,9 @@ class CredentialManager {
 
     const setupSteps = [
       { name: '🎬 YouTube API', action: () => this.setupYouTubeCredentials() },
-      { name: '🤖 AI Service (OpenAI/Gemini)', action: () => this.setupAIService() },
-      { name: '🎙️  Text-to-Speech Service', action: () => this.setupTTSService() },
+      ...(mediaMode() === 'provider' ? [
+        { name: 'OpenAI images and speech', action: () => this.setupOpenAICredentials() }
+      ] : []),
       { name: '📺 Channel Configuration', action: () => this.setupChannelConfig() },
       { name: '📝 Content Configuration', action: () => this.setupContentConfig() }
     ];
@@ -382,56 +303,11 @@ class CredentialManager {
     // Test connections
     await this.testConnections();
   }
-
-  async setupAIService() {
-    const { service } = await inquirer.prompt([
-      {
-        type: 'list',
-        name: 'service',
-        message: 'Select your preferred AI service:',
-        choices: [
-          { name: 'OpenAI (GPT-4/GPT-3.5)', value: 'openai' },
-          { name: 'Google Gemini', value: 'gemini' },
-          { name: 'Both (OpenAI primary)', value: 'both' }
-        ]
-      }
-    ]);
-
-    if (service === 'openai' || service === 'both') {
-      await this.setupOpenAICredentials();
-    }
-    
-    if (service === 'gemini' || service === 'both') {
-      await this.setupGeminiCredentials();
-    }
-  }
-
-  async setupTTSService() {
-    const { service } = await inquirer.prompt([
-      {
-        type: 'list',
-        name: 'service',
-        message: 'Select your preferred Text-to-Speech service:',
-        choices: [
-          { name: 'Azure Speech Services (Recommended)', value: 'azure' },
-          { name: 'Google Cloud TTS', value: 'google' },
-          { name: 'AWS Polly', value: 'aws' },
-          { name: 'Skip TTS Setup', value: 'skip' }
-        ]
-      }
-    ]);
-
-    if (service === 'azure') {
-      await this.setupAzureSpeechCredentials();
-    } else if (service !== 'skip') {
-      console.log(chalk.yellow(`\n⚠️  ${service.toUpperCase()} TTS setup not implemented yet.`));
-      console.log(chalk.gray('You can manually configure it later in config/credentials.json'));
-    }
-  }
 }
 
 // CLI interface for credential setup
 if (require.main === module) {
+  require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
   const credentialManager = new CredentialManager();
   
   const args = process.argv.slice(2);

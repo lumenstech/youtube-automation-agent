@@ -4,6 +4,13 @@ const fs = require('node:fs/promises');
 const { inspectVideo, reviewDigest, uploadPrivate } = require('./utils/private-upload');
 
 async function connection() {
+  const path = require('node:path');
+  try {
+    process.loadEnvFile(path.join(__dirname, '.env'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  require('./utils/channel-settings').requireYouTube();
   const { CredentialManager } = require('./utils/credential-manager');
   const credentials = new CredentialManager();
   if (!(await credentials.initialize())) throw new Error('Check your local credentials before uploading');

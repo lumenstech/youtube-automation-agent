@@ -445,7 +445,7 @@ class Database {
     
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE (status IN ('needs_review','failed','uploading') OR (status IN ('scheduled','paused') AND datetime(publish_time) BETWEEN datetime('now') AND datetime(?)))
+       WHERE (status IN ('needs_review','failed','uploading') OR (status IN ('scheduled','paused') AND datetime(publish_time) <= datetime(?)))
        ORDER BY publish_time ASC`,
       [endDate.toISOString()]
     );

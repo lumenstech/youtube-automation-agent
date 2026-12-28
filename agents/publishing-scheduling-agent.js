@@ -1,5 +1,6 @@
 const { inspectVideo, reviewDigest, uploadPrivate, reconcilePrivate } = require('../utils/private-upload');
 const { Logger } = require('../utils/logger');
+const { mediaMode, requireYouTube } = require('../utils/channel-settings');
 
 class PublishingSchedulingAgent {
   constructor(db, credentials, { receiptDir } = {}) {
@@ -13,7 +14,7 @@ class PublishingSchedulingAgent {
 
   async initialize() {
     this.logger.info('Initializing Publishing & Scheduling Agent...');
-    await this.setupYouTubeAPI();
+    if (mediaMode() !== 'offline') await this.setupYouTubeAPI();
     await this.loadPublishQueue();
     return true;
   }
@@ -64,6 +65,7 @@ class PublishingSchedulingAgent {
   }
 
   async publishContent(contentId) {
+    requireYouTube();
     await this.loadPublishQueue();
     const entry = this.publishQueue.find(e => e.id === contentId || e.productionId === contentId);
     if (!entry || entry.status !== 'scheduled' || !entry.metadata.review ||
@@ -83,6 +85,7 @@ class PublishingSchedulingAgent {
   }
 
   async reconcileContent(id) {
+    requireYouTube();
     await this.loadPublishQueue();
     const entry = this.publishQueue.find(e => e.id === id);
     if (!entry || !['uploading', 'failed'].includes(entry.status) || !entry.metadata.review ||
@@ -115,6 +118,7 @@ class PublishingSchedulingAgent {
   }
 
   async processPublishQueue() {
+    if (mediaMode() === 'offline') return 0;
     await this.loadPublishQueue();
     const due = this.publishQueue.filter(entry => entry.status === 'scheduled' &&
       entry.metadata.review && Date.parse(entry.publishTime) <= Date.now());
@@ -137,9 +141,9 @@ class PublishingSchedulingAgent {
     
     return this.publishQueue
       .filter(entry => {
-        if (['failed', 'uploading'].includes(entry.status)) return true;
+        if (['needs_review', 'failed', 'uploading'].includes(entry.status)) return true;
         const publishTime = new Date(entry.publishTime);
-        return publishTime >= now && publishTime <= endDate;
+        return publishTime <= endDate;
       })
       .sort((a, b) => new Date(a.publishTime) - new Date(b.publishTime));
   }
