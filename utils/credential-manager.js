@@ -1,4 +1,4 @@
-const fs = require('fs').promises;
+const { connect, readConnection, readJson, saveJson } = require('./youtube-oauth');
 const path = require('path');
 const { google } = require('googleapis');
 const inquirer = require('inquirer');
@@ -27,128 +27,43 @@ class CredentialManager {
   }
 
   async loadCredentials() {
-    try {
-      const data = await fs.readFile(this.credentialsPath, 'utf8');
-      this.credentials = JSON.parse(data);
-      restoreChannelSettings(this.credentials);
-    } catch (error) {
-      this.credentials = {};
-    }
+    this.privateYouTube = await readConnection();
+    this.credentials = (await readJson(this.credentialsPath)) || {};
+    restoreChannelSettings(this.credentials);
   }
 
   async loadTokens() {
-    try {
-      const data = await fs.readFile(this.tokensPath, 'utf8');
-      this.tokens = JSON.parse(data);
-    } catch (error) {
-      this.tokens = {};
-    }
+    this.tokens = (await readJson(this.tokensPath)) || {};
   }
 
   async saveCredentials() {
-    await fs.mkdir(path.dirname(this.credentialsPath), { recursive: true });
-    await fs.writeFile(this.credentialsPath, JSON.stringify(this.credentials, null, 2));
+    await saveJson(this.credentialsPath, this.credentials);
   }
 
   async saveTokens() {
-    await fs.mkdir(path.dirname(this.tokensPath), { recursive: true });
-    await fs.writeFile(this.tokensPath, JSON.stringify(this.tokens, null, 2));
+    await saveJson(this.tokensPath, this.tokens);
   }
 
-  // YouTube API Authentication
   async setupYouTubeCredentials() {
-    console.log(chalk.cyan('\n🎬 YouTube API Setup'));
-    console.log(chalk.gray('You need to create a YouTube Data API project in Google Cloud Console'));
-    console.log(chalk.gray('Visit: https://console.cloud.google.com/'));
-    
-    const answers = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'clientId',
-        message: 'Enter your YouTube API Client ID:',
-        validate: input => input.length > 0 || 'Client ID is required'
-      },
-      {
-        type: 'password',
-        name: 'clientSecret',
-        message: 'Enter your YouTube API Client Secret:',
-        validate: input => input.length > 0 || 'Client Secret is required'
-      },
-      {
-        type: 'input',
-        name: 'redirectUri',
-        message: 'Enter your redirect URI:',
-        default: 'http://localhost:8080/oauth2callback'
-      }
+    const { clientFile, expected, analytics } = await inquirer.prompt([
+      { type: 'input', name: 'clientFile', message: 'Path to the Google Desktop app client JSON file',
+        validate: input => !!input.trim() },
+      { type: 'input', name: 'expected', message: 'YouTube channel ID, or leave blank to confirm after sign-in' },
+      { type: 'confirm', name: 'analytics', message: 'Also allow read-only YouTube Analytics reports?', default: false }
     ]);
-
-    this.credentials.youtube = {
-      client_id: answers.clientId,
-      client_secret: answers.clientSecret,
-      redirect_uris: [answers.redirectUri]
-    };
-
-    await this.saveCredentials();
-    
-    // Authenticate and get tokens
-    await this.authenticateYouTube();
-    
-    console.log(chalk.green('✅ YouTube credentials configured successfully!'));
-  }
-
-  async authenticateYouTube() {
-    const oauth2Client = new google.auth.OAuth2(
-      this.credentials.youtube.client_id,
-      this.credentials.youtube.client_secret,
-      this.credentials.youtube.redirect_uris[0]
-    );
-
-    const scopes = [
-      'https://www.googleapis.com/auth/youtube.upload',
-      'https://www.googleapis.com/auth/youtube',
-      'https://www.googleapis.com/auth/youtube.readonly',
-      'https://www.googleapis.com/auth/yt-analytics.readonly'
-    ];
-
-    const authUrl = oauth2Client.generateAuthUrl({
-      access_type: 'offline',
-      scope: scopes,
-    });
-
-    console.log(chalk.cyan('\n🔗 Please visit this URL to authorize the application:'));
-    console.log(chalk.blue(authUrl));
-
-    const { code } = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'code',
-        message: 'Enter the authorization code:',
-        validate: input => input.length > 0 || 'Authorization code is required'
-      }
-    ]);
-
-    const { tokens } = await oauth2Client.getToken(code);
-    oauth2Client.setCredentials(tokens);
-
-    this.tokens.youtube = tokens;
-    await this.saveTokens();
-
-    console.log(chalk.green('✅ YouTube authentication completed!'));
+    const { confirm } = require('../authenticate');
+    const info = await connect({ clientFile: clientFile.trim(), expected: expected.trim(), analytics, confirm, google });
+    this.privateYouTube = await readConnection();
+    console.log(chalk.green('Connected to YouTube channel ' + info.channelId));
   }
 
   getYouTubeAuth() {
-    if (!this.credentials.youtube || !this.tokens.youtube) {
-      throw new Error('YouTube credentials not configured');
-    }
-
-    const oauth2Client = new google.auth.OAuth2(
-      this.credentials.youtube.client_id,
-      this.credentials.youtube.client_secret,
-      this.credentials.youtube.redirect_uris[0]
-    );
-
-    oauth2Client.setCredentials(this.tokens.youtube);
-    return oauth2Client;
+    const client = this.privateYouTube?.client || this.credentials.youtube;
+    const tokens = this.privateYouTube?.tokens || this.tokens.youtube;
+    if (!client || !tokens) throw new Error('YouTube credentials not configured');
+    const auth = new google.auth.OAuth2(client.client_id, client.client_secret);
+    auth.setCredentials(tokens);
+    return auth;
   }
 
   getYouTubeClient() {
@@ -369,14 +284,15 @@ class CredentialManager {
     try {
       await this.loadCredentials();
       await this.loadTokens();
-    } catch (error) {
-      // Files might not exist yet
+    } catch {
+      return false;
     }
 
     const requiredCredentials = ['youtube', 'openai'];
     const missing = [];
 
     for (const service of requiredCredentials) {
+      if (service === 'youtube' && this.privateYouTube) continue;
       if (service === 'openai' && process.env.OPENAI_API_KEY) continue;
       if (!this.credentials[service]) {
         missing.push(service);
@@ -389,7 +305,7 @@ class CredentialManager {
     }
 
     // Validate YouTube tokens
-    if (!this.tokens.youtube) {
+    if (!this.tokens.youtube && !this.privateYouTube) {
       console.log(chalk.yellow('\n⚠️  YouTube authentication required'));
       return false;
     }
@@ -417,7 +333,7 @@ class CredentialManager {
       console.log(chalk.green('✅ YouTube API connection successful'));
     } catch (error) {
       console.log(chalk.red('❌ YouTube API connection failed'));
-      this.logger.error('YouTube API test failed:', error);
+      this.logger.error('YouTube API test failed');
     }
 
     // Test OpenAI API
@@ -442,6 +358,8 @@ class CredentialManager {
 
   // Setup wizard
   async runSetupWizard() {
+    await this.loadCredentials();
+    await this.loadTokens();
     console.log(chalk.cyan.bold('\n🚀 YouTube Automation Agent Setup Wizard'));
     console.log(chalk.gray('Let\'s configure your credentials and settings...\n'));
 

@@ -35,7 +35,7 @@ async function main([command, file, reviewFile]) {
   }
   const { CredentialManager } = require('./utils/credential-manager');
   const credentials = new CredentialManager();
-  await credentials.initialize();
+  if (!(await credentials.initialize())) throw new Error('Check your local credentials before uploading');
   return uploadPrivate({ ...review, approvedDigest, videoPath: file, youtube: credentials.getYouTubeClient() });
 }
 
