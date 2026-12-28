@@ -12,7 +12,7 @@ function mediaMode(env = process.env) {
     }
   }
   mode ??= 'local';
-  if (!['offline', 'local', 'provider'].includes(mode)) throw new Error('Use MEDIA_MODE=offline, local or provider');
+  if (!['offline', 'local'].includes(mode)) throw new Error('Use MEDIA_MODE=offline or local. All rendering stays on this computer.');
   return mode;
 }
 

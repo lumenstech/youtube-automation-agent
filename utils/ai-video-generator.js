@@ -1,65 +1,35 @@
 'use strict';
 
+const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
-const { pipeline } = require('node:stream/promises');
-const { renderVideo } = require('./render-video');
-const { mediaMode } = require('./channel-settings');
+const run = require('node:util').promisify(execFile);
 
-class AIVideoGenerator {
-  constructor(credentials = {}) {
-    if (mediaMode() !== 'provider') return;
-    const config = credentials.credentials || credentials;
-    const apiKey = config.openai?.apiKey || process.env.OPENAI_API_KEY;
-    if (apiKey) this.openai = new (require('openai'))({ apiKey });
-    this.elevenLabsApiKey = config.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY;
-    this.elevenLabsVoiceId = config.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID;
-  }
-
-  async generateTTSAudio(text, outputPath) {
-    if (!text.trim()) throw new Error('Missing narration script');
-    if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
-      const axios = require('axios');
-      const response = await axios({
-        method: 'POST',
-        url: 'https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(this.elevenLabsVoiceId),
-        data: { text, model_id: 'eleven_multilingual_v2' },
-        headers: { Accept: 'audio/mpeg', 'xi-api-key': this.elevenLabsApiKey },
-        responseType: 'stream', maxRedirects: 0, timeout: 120000
-      });
-      await pipeline(response.data, require('node:fs').createWriteStream(outputPath, { flags: 'wx' }));
-    } else {
-      if (!this.openai) throw new Error('Configure a narration provider or supply narration');
-      const response = await this.openai.audio.speech.create({
-        model: process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts', voice: 'nova', input: text
-      });
-      await fs.writeFile(outputPath, Buffer.from(await response.arrayBuffer()), { flag: 'wx' });
-    }
-    return outputPath;
-  }
-
-  async generateVisualAssets(prompt, style = 'editorial', count = 1) {
-    if (!this.openai) throw new Error('Configure an image provider or supply scene images');
-    const response = await this.openai.images.generate({
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
-      prompt: prompt + '. ' + style + ' composition. No writing or logos.',
-      n: count, size: '1536x1024'
-    });
-    if (response.data?.length !== count) throw new Error('Missing generated image');
-    const assets = [];
-    for (const image of response.data) {
-      if (!image.b64_json) throw new Error('Expected inline image data');
-      const destination = path.join(__dirname, '../data/assets', randomUUID() + '.png');
-      await fs.writeFile(destination, Buffer.from(image.b64_json, 'base64'), { flag: 'wx' });
-      assets.push(destination);
-    }
-    return assets;
-  }
-
-  async generateVideo(script, visualAssets, audioPath, outputPath, portrait = false) {
-    return renderVideo({ images: visualAssets, narration: audioPath, output: outputPath, portrait });
+async function checkLocalVoice() {
+  try {
+    await run('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+      'flite=text=Ready:voice=slt', '-f', 'null', '-'], { timeout: 15000 });
+  } catch {
+    throw new Error('Local speech needs FFmpeg with the Flite slt voice. You can supply a narration file instead.');
   }
 }
 
-module.exports = { AIVideoGenerator };
+async function renderLocalVoice(text, destination) {
+  if (typeof text !== 'string' || !text.trim() || text.includes('\0')) throw new Error('Missing narration');
+  const out = path.resolve(destination);
+  const cwd = await fs.mkdtemp(path.join(path.dirname(out), '.speech-'));
+  try {
+    await fs.writeFile(path.join(cwd, 'narration.txt'), text, { flag: 'wx', mode: 0o600 });
+    await run('ffmpeg', ['-nostdin', '-n', '-v', 'error', '-xerror', '-f', 'lavfi', '-i',
+      'flite=textfile=narration.txt:voice=slt', '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le',
+      'speech.wav'], { cwd, timeout: 180000 });
+    const wav = path.join(cwd, 'speech.wav');
+    if ((await fs.stat(wav)).size <= 80) throw new Error('Local narration is empty');
+    await fs.link(wav, out);
+    return out;
+  } finally {
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
+}
+
+module.exports = { checkLocalVoice, renderLocalVoice };

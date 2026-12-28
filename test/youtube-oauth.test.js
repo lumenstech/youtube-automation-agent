@@ -61,17 +61,23 @@ if (validateSdk) test('setup requests only channels and services used in the sel
     else process.env.MEDIA_MODE = prior;
   });
   const { CredentialManager } = require('../utils/credential-manager');
-  for (const mode of ['local', 'provider']) {
+  for (const mode of ['offline', 'local', 'provider']) {
     process.env.MEDIA_MODE = mode;
     const manager = new CredentialManager();
     const steps = [];
-    for (const method of ['loadCredentials','loadTokens','testConnections','setupChannelConfig','setupContentConfig']) {
+    for (const method of ['loadCredentials','loadTokens','setupChannelConfig','setupContentConfig']) {
       manager[method] = async () => {};
     }
     manager.setupYouTubeCredentials = async () => steps.push('channel');
-    manager.setupOpenAICredentials = async () => steps.push('openai');
-    await manager.runSetupWizard();
-    assert.deepEqual(steps, mode === 'local' ? ['channel'] : ['channel', 'openai']);
+    manager.getYouTubeClient = () => ({ channels: { list: async () => steps.push('check') } });
+    if (mode === 'provider') {
+      await assert.rejects(manager.runSetupWizard(), /MEDIA_MODE/);
+      await assert.rejects(manager.testConnections(), /MEDIA_MODE/);
+      await assert.rejects(manager.validateAll(), /MEDIA_MODE/);
+    } else {
+      await manager.runSetupWizard();
+    }
+    assert.deepEqual(steps, mode === 'local' ? ['channel', 'check'] : []);
   }
 });
 

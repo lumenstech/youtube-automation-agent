@@ -1,10 +1,10 @@
 # YouTube Automation Agent
 
-This branch prepares reviewable drafts and uploads approved MP4 files privately. It never schedules public visibility or subscriber notifications. Review the final upload in YouTube Studio before any public release.
+This agent renders drafts on your computer with FFmpeg and uploads approved MP4 files privately. All scene images and recordings come from local files. Optional speech synthesis runs on the same computer. It never schedules public visibility or subscriber notifications. Review the final upload in YouTube Studio before any public release.
 
 ## Offline preparation
 
-Install Node.js 24, FFmpeg with libx264 and AAC support, and ffprobe. Run the offline suite without OAuth, paid providers or an npm install.
+Install Node.js 24, FFmpeg with libx264 and AAC support, and ffprobe. Run the offline suite without OAuth, external generation services or an npm install.
 
 ```sh
 node --test test/private-video.test.js test/youtube-oauth.test.js
@@ -62,7 +62,7 @@ Keep the local config directory private. The client and refresh token are stored
 
 ## Upload privately
 
-In Lumens Media Studio, export the reviewed MP4 and its matching review JSON. Use their actual file names in the upload command. The private uploader and scheduler share the same connection and duplicate protection.
+Select `MEDIA_MODE=local` for connected uploads. In Lumens Media Studio, export the reviewed MP4 and its matching review JSON. Use their actual file names in the upload command. The private uploader and scheduler share the same connection and duplicate protection.
 
 Choose one of the following commands.
 
@@ -98,17 +98,14 @@ Choose the mode in the project’s private `.env` file and restart after changin
 
 | MEDIA_MODE | Render inputs | YouTube |
 | --- | --- | --- |
-| `offline` | Local files only, no account or paid key required | No uploads or analytics jobs |
-| `local` | Local files only, no paid key required | Connected channel, reviewed private uploads only |
-| `provider` | Optional paid image and speech generation when local media is absent | Connected channel, reviewed private uploads only |
+| `offline` | Local images and a recording or local voice | No uploads or analytics jobs |
+| `local` | Same local renderer | Connected channel, reviewed private uploads only |
 
-New copies of `.env.example` start offline. Existing installations without a mode default to `local`. Paid image and speech generation requires explicit selection of `provider`. The Google connection commands remain separate from the scheduler.
+Copy `.env.example` to `.env` before setup to start offline. To preserve existing connected installations, omitting the mode defaults to `local`. The old `provider` value now stops startup. Replace it with `offline` before restarting. No generation keys are required or used, even when present in an older configuration. The Google connection commands remain separate from the scheduler.
 
-In offline mode the dashboard keeps overdue items visible. Check the queue before reconnecting. An approved, scheduled video that has passed its upload time can upload privately on the next connected queue run. Paused and unapproved items stay on hold.
+The dashboard keeps overdue items visible while offline. Check the queue before reconnecting. An approved scheduled video that has passed its upload time can upload privately on the next connected queue run. Paused and unapproved items stay on hold.
 
-Provider mode uses OpenAI images and speech. Configure the OpenAI key through setup or set `OPENAI_API_KEY` locally. To use ElevenLabs for narration instead, set both `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`.
-
-1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact spoken copy. In offline and local modes include a `media` object as shown below. File paths resolve relative to the script file.
+1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact spoken copy. Include a `media` object as shown below. File paths resolve relative to the script file.
 2. Run `node private-video.js inspect-script script.review.json` and review every field. After approval, add the printed digest as `approvedScriptDigest` in that file.
 3. Run `npm ci` once. Set `REVIEWED_SCRIPT_FILE` to the absolute path in the project’s `.env` and run `npm start`. The loopback dashboard can trigger generation but cannot set the file, approve a review or publish.
 4. To enable the daily check at 06:00 server time, set `ENABLE_DAILY_GENERATION=true`. Restart after changing settings. Process variables take precedence over `.env`, then the saved channel configuration supplies missing values. The preferred upload time uses the server time zone.
@@ -127,7 +124,9 @@ Provider mode uses OpenAI images and speech. Configure the OpenAI key through se
 }
 ```
 
-Each script digest gets one generation attempt per database. Before retrying an interrupted attempt, stop the scheduler and check existing files and any provider charges. Only an operator can clear the corresponding `generation:<digest>` key in the SQLite `settings` table. Upload receipts are independent and must be retained.
+For a computer-generated English voice, replace the `"narration": "voice.wav"` field inside `media` with `"voice": "flite"`. Keep the top-level narration text. The renderer speaks the approved text with FFmpeg’s local Flite `slt` voice. A missing voice stops preparation before the script is claimed. You can supply a local WAV, M4A or MP3 recording instead. Review timing and pronunciation in the resulting draft. Nothing falls back to a cloud service.
+
+Each script digest gets one generation attempt per database. Before retrying an interrupted attempt, stop the scheduler and check existing files. Only an operator can clear the corresponding `generation:<digest>` key in the SQLite `settings` table. Upload receipts are independent and must be retained.
 
 ## Queue and recovery
 

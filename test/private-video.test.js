@@ -379,17 +379,15 @@ test('offline mode renders supplied files without contacting a provider or submi
     publishing: new PublishingSchedulingAgent(db)
   };
   await agents.production.initialize();
-  assert.equal(agents.production.aiVideoGenerator.openai, undefined);
+  assert.equal(agents.production.credentials, undefined);
   const calls = [];
-  for (const key of ['generateVisualAssets', 'generateTTSAudio']) {
-    agents.production.aiVideoGenerator[key] = () => { calls.push(key); throw new Error(key); };
-  }
   agents.publishing.processPublishQueue = () => { calls.push('upload'); throw new Error('unexpected'); };
   const automation = new DailyAutomation(agents, db);
   await automation.processPublishQueue();
   const media = { images: images.map(p => path.basename(p)), narration: path.basename(narration), portrait: true };
   for (const invalid of [undefined, null, {}, { ...media, images: [] }, { ...media, narration: 'https://example.invalid/audio.wav' },
-    { ...media, images: ['missing.png'] }, { ...media, portrait: 'no' }]) {
+    { ...media, images: ['missing.png'] }, { ...media, portrait: 'no' },
+    { ...media, voice: 'flite' }, { images: media.images, voice: 'remote' }, { images: media.images }]) {
     await fs.writeFile(file, JSON.stringify({ ...signed, media: invalid }));
     await assert.rejects(generateReviewedContent(agents, db));
   }
@@ -414,10 +412,73 @@ test('offline mode renders supplied files without contacting a provider or submi
     'upload', videoPath, file]), /Offline mode cannot contact YouTube/);
 });
 
+test('retired generation settings cannot call a service, upload, or claim a script', async t => {
+  const old = process.env.MEDIA_MODE;
+  t.after(() => { process.env.MEDIA_MODE = old; });
+  process.env.MEDIA_MODE = 'provider';
+  const { options, calls } = fixture('retired');
+  await assert.rejects(uploadPrivate(options), /MEDIA_MODE/);
+  await assert.rejects(generateReviewedContent({}, {}), /MEDIA_MODE/);
+  await assert.rejects(new ProductionManagementAgent({}).processContent({}), /MEDIA_MODE/);
+  assert.equal(calls.length, 0);
+  const manifest = require('../package.json');
+  const lock = require('../package-lock.json');
+  for (const name of ['openai', '@google/generative-ai', 'microsoft-cognitiveservices-speech-sdk', 'replicate']) {
+    assert.equal(manifest.dependencies[name], undefined);
+    assert.equal(lock.packages['node_modules/' + name], undefined);
+  }
+});
+
+test('local speech renders reviewed copy without network access and stops at review', async t => {
+  const { checkLocalVoice, renderLocalVoice } = require('../utils/ai-video-generator');
+  const db = await sqlite(t);
+  const file = temporary('voice.review.json');
+  const prior = { MEDIA_MODE: process.env.MEDIA_MODE, REVIEWED_SCRIPT_FILE: process.env.REVIEWED_SCRIPT_FILE };
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.MEDIA_MODE = 'offline';
+  process.env.REVIEWED_SCRIPT_FILE = file;
+  await fs.writeFile(file, JSON.stringify({ ...signed, media: { images, voice: 'flite' } }));
+  const agents = {
+    strategy: new ContentStrategyAgent(db, {}), scriptWriter: new ScriptWriterAgent(db),
+    thumbnailDesigner: { generateThumbnail: async () => null }, seoOptimizer: new SEOOptimizerAgent(db),
+    production: new ProductionManagementAgent(db), publishing: new PublishingSchedulingAgent(db)
+  };
+  await agents.production.initialize();
+  t.mock.method(globalThis, 'fetch', () => assert.fail('No network allowed'));
+  t.mock.method(require('node:net').Socket.prototype, 'connect', () => assert.fail('No network allowed'));
+  const { stdout } = await exec('ffmpeg', ['-hide_banner', '-filters']);
+  if (!/\bflite\s/.test(stdout)) {
+    await assert.rejects(generateReviewedContent(agents, db), /Local speech needs/);
+    assert.equal(await db.getSetting('generation:' + signed.approvedScriptDigest) ?? null, null);
+    return;
+  }
+  await checkLocalVoice();
+  await generateReviewedContent(agents, db);
+  const item = agents.production.pipeline.at(-1);
+  t.after(async () => {
+    for (const output of [item.assets.script.originalPath, item.assets.script.ttsPath, item.assets.audio.path,
+      item.assets.finalVideo.path, item.assets.captions.path]) await fs.unlink(output);
+  });
+  assert.equal(item.status, 'ready');
+  assert.equal(item.assets.audio.supplied, false);
+  assert.match(item.assets.audio.path, /[.]wav$/);
+  const wav = await fs.readFile(item.assets.audio.path);
+  assert.ok(wav.length > 1000 && wav.subarray(100).some(x => x !== 0));
+  assert.ok(item.assets.finalVideo.duration > 0);
+  await assert.rejects(renderLocalVoice(source.narration, item.assets.audio.path), { code: 'EEXIST' });
+  assert.equal((await db.getPublishQueue())[0].status, 'needs_review');
+  assert.equal((await db.getPublishQueue())[0].metadata.review, undefined);
+});
+
 test('only approved local copy reaches generation, once per script, including scheduled runs', async t => {
   const db = await sqlite(t);
   const oldMode = process.env.MEDIA_MODE;
-  process.env.MEDIA_MODE = 'provider';
+  process.env.MEDIA_MODE = 'local';
   t.after(() => {
     if (oldMode === undefined) delete process.env.MEDIA_MODE;
     else process.env.MEDIA_MODE = oldMode;
@@ -437,15 +498,6 @@ test('only approved local copy reaches generation, once per script, including sc
     publishing: new PublishingSchedulingAgent(db)
   };
   await agents.production.initialize();
-  const calls = [];
-  agents.production.aiVideoGenerator.generateVisualAssets = async prompt => {
-    calls.push(prompt);
-    return images;
-  };
-  agents.production.aiVideoGenerator.generateTTSAudio = async text => {
-    calls.push(text);
-    return narration;
-  };
   await assert.rejects(generateReviewedContent(agents, db), /REVIEWED_SCRIPT_FILE/);
   await assert.rejects(agents.scriptWriter.generateScript({ topic: 'Explainer' }), /REVIEWED_SCRIPT_FILE/);
   const file = temporary('script.review.json');
@@ -456,13 +508,15 @@ test('only approved local copy reaches generation, once per script, including sc
     await assert.rejects(generateReviewedContent(agents, db), /approval|placeholder/);
   }
   await fs.writeFile(file, JSON.stringify(signed));
+  await assert.rejects(generateReviewedContent(agents, db), /requires images/);
+  await fs.writeFile(file, JSON.stringify({ ...signed, media: { images, narration } }));
   const { stdout } = await exec(process.execPath, [path.resolve(__dirname, '../private-video.js'), 'inspect-script', file]);
   assert.equal(JSON.parse(stdout).digest, signed.approvedScriptDigest);
   await assert.rejects(generateReviewedContent(agents, db, 'Other'), /differs/);
   const validScript = await agents.scriptWriter.generateScript({ topic: source.title });
   const staleScript = { ...validScript, fullScript: 'Substituted after approval' };
   await assert.rejects(agents.production.processContent({ script: staleScript }), /approval/);
-  assert.deepEqual(calls, []);
+  await assert.rejects(agents.production.processContent({ script: validScript }), /local scene images/);
   assert.equal((await db.getRow('SELECT COUNT(*) n FROM productions')).n, 0);
   const scheduler = new DailyAutomation(agents, db);
   await scheduler.runDailyContentGeneration();
@@ -479,7 +533,7 @@ test('only approved local copy reaches generation, once per script, including sc
   assert.equal(await fs.readFile(item.assets.script.ttsPath, 'utf8'), source.narration);
   await assert.rejects(generateReviewedContent(agents, db), /already/);
   await assert.rejects(db.claimScript(signed.approvedScriptDigest), /already/);
-  assert.deepEqual(calls, [source.title, source.narration]);
+  assert.equal(item.assets.audio.path, narration);
 });
 
 test('channel and scheduling settings survive a restart and privacy remains private', async t => {

@@ -50,6 +50,12 @@ async function localMedia(value, scriptFile) {
     return resolved;
   }
   const images = await Promise.all(value.images.map(file => sourceFile(file, /\.(png|jpe?g)$/i)));
+  if (value.voice !== undefined) {
+    if (value.voice !== 'flite' || value.narration !== undefined) {
+      throw new Error('Choose one local narration file or set voice to flite');
+    }
+    return { images, voice: 'flite', portrait: value.portrait === true };
+  }
   const narration = await sourceFile(value.narration, /\.(wav|m4a|mp3)$/i);
   return { images, narration, portrait: value.portrait === true };
 }
