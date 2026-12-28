@@ -251,6 +251,16 @@ test('interrupted uploads stay visible and recover only from a matching durable 
   assert.equal(calls.length, 0);
 });
 
+test('visible recovery entries never fill the daily generation buffer', async t => {
+  const db = await sqlite(t);
+  await db.setSetting('content_buffer_days', '3');
+  const upcoming = [{ status: 'uploading' }, { status: 'failed' }, { status: 'failed' }];
+  const automation = new DailyAutomation({ publishing: { getUpcomingSchedule: async () => upcoming } }, db);
+  assert.equal(await automation.shouldGenerateContentToday(), true);
+  upcoming.push({ status: 'scheduled' }, { status: 'scheduled' }, { status: 'scheduled' });
+  assert.equal(await automation.shouldGenerateContentToday(), false);
+});
+
 test('recovery cannot claim a different review during a provider read', async t => {
   const db = await sqlite(t);
   const { options, calls } = fixture('changed-queue');
