@@ -283,7 +283,7 @@
             const overview = document.getElementById('system-overview');
             overview.innerHTML = `
                 <p><strong>Status:</strong> ${data.initialized ? 'Initialized' : 'Initializing'}</p>
-                <p>${mediaMode === 'offline' ? 'Local files only. YouTube disconnected.' : mediaMode === 'local' ? 'Local files and private YouTube uploads.' : 'Provider generation enabled. Charges can apply.'}</p>
+                <p>${mediaMode === 'offline' ? 'Local files only. YouTube disconnected.' : 'Local rendering and approved private YouTube uploads.'}</p>
                 <p><strong>Agents Active:</strong> ${data.agents ? data.agents.length : 0}/7</p>
                 <p><strong>Uptime:</strong> ${formatUptime(data.uptime)}</p>
                 <p><strong>Last Updated:</strong> ${new Date().toLocaleTimeString()}</p>
@@ -336,7 +336,7 @@
         
         async function generateContent() {
             if (!mediaMode) return;
-            if (confirm(mediaMode === 'provider' ? 'Render the reviewed script using providers? Charges can apply.' : 'Render the reviewed script from local files?')) {
+            if (confirm('Render the reviewed script on this computer using FFmpeg?')) {
                 try {
                     const response = await fetch('/generate', {
                         method: 'POST',

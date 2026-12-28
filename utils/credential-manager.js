@@ -71,18 +71,6 @@ class CredentialManager {
     return google.youtube({ version: 'v3', auth });
   }
 
-  async setupOpenAICredentials() {
-    if (this.credentials.openai?.apiKey || process.env.OPENAI_API_KEY) return;
-    const { apiKey } = await inquirer.prompt([{
-      type: 'password',
-      name: 'apiKey',
-      message: 'OpenAI key for images and speech in provider mode (usage charges may apply)',
-      validate: input => Boolean(input.trim()) || 'An API key is required for provider mode'
-    }]);
-    this.credentials.openai = { apiKey: apiKey.trim() };
-    await this.saveCredentials();
-  }
-
   // Channel Configuration
   async setupChannelConfig() {
     console.log(chalk.cyan('\n📺 Channel Configuration'));
@@ -202,22 +190,8 @@ class CredentialManager {
       return false;
     }
 
-    const requiredCredentials = mode === 'provider' ? ['youtube', 'openai'] : ['youtube'];
-    const missing = [];
-
-    for (const service of requiredCredentials) {
-      if (service === 'youtube' && this.privateYouTube) continue;
-      if (service === 'openai') {
-        if (!this.credentials.openai?.apiKey && !process.env.OPENAI_API_KEY) missing.push(service);
-        continue;
-      }
-      if (!this.credentials[service]) {
-        missing.push(service);
-      }
-    }
-
-    if (missing.length > 0) {
-      console.log(chalk.yellow(`\n⚠️  Missing credentials for: ${missing.join(', ')}`));
+    if (!this.privateYouTube && !this.credentials.youtube) {
+      console.log(chalk.yellow('YouTube authorization is required in connected mode.'));
       return false;
     }
 
@@ -233,10 +207,7 @@ class CredentialManager {
   async testConnections() {
     console.log(chalk.cyan('\n🔍 Testing API connections...'));
     
-    const results = {
-      youtube: false,
-      openai: false
-    };
+    const results = { youtube: false };
     if (mediaMode() === 'offline') return results;
 
     // Test YouTube API
@@ -251,22 +222,6 @@ class CredentialManager {
     } catch (error) {
       console.log(chalk.red('❌ YouTube API connection failed'));
       this.logger.error('YouTube API test failed');
-    }
-
-    // Test OpenAI API
-    const apiKey = this.credentials.openai?.apiKey || process.env.OPENAI_API_KEY;
-    if (mediaMode() === 'provider' && apiKey) {
-      try {
-        const OpenAI = require('openai');
-        const openai = new OpenAI({ apiKey });
-        
-        await openai.models.list();
-        results.openai = true;
-        console.log(chalk.green('✅ OpenAI API connection successful'));
-      } catch (error) {
-        console.log(chalk.red('❌ OpenAI API connection failed'));
-        this.logger.error('OpenAI API test failed');
-      }
     }
 
     return results;
@@ -285,9 +240,6 @@ class CredentialManager {
 
     const setupSteps = [
       { name: '🎬 YouTube API', action: () => this.setupYouTubeCredentials() },
-      ...(mediaMode() === 'provider' ? [
-        { name: 'OpenAI images and speech', action: () => this.setupOpenAICredentials() }
-      ] : []),
       { name: '📺 Channel Configuration', action: () => this.setupChannelConfig() },
       { name: '📝 Content Configuration', action: () => this.setupContentConfig() }
     ];

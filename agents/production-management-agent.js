@@ -2,16 +2,16 @@ const path = require('path');
 const fs = require('fs').promises;
 const { Logger } = require('../utils/logger');
 const { verifyScript } = require('../utils/reviewed-script');
-const { AIVideoGenerator } = require('../utils/ai-video-generator');
+const { renderLocalVoice } = require('../utils/ai-video-generator');
+const { renderVideo } = require('../utils/render-video');
+const { mediaMode } = require('../utils/channel-settings');
 
 class ProductionManagementAgent {
-  constructor(db, credentials) {
+  constructor(db) {
     this.db = db;
-    this.credentials = credentials;
     this.logger = new Logger('ProductionManagement');
     this.pipeline = [];
     this.assets = new Map();
-    this.aiVideoGenerator = new AIVideoGenerator(credentials);
   }
 
   async initialize() {
@@ -50,7 +50,15 @@ class ProductionManagementAgent {
     try {
       this.logger.info('Processing content for production...');
       
-      const { strategy, script, thumbnail, seo } = contentData;
+      mediaMode();
+      const { strategy, script, thumbnail, seo, media } = contentData;
+      this.formatScriptForTTS(script);
+      if (!Array.isArray(media?.images) || !media.images.length || media.images.length > 20) {
+        throw new Error('Supply 1–20 local scene images');
+      }
+      if (media.voice === undefined ? !media.narration : media.voice !== 'flite' || media.narration !== undefined) {
+        throw new Error('Choose one local narration file or set voice to flite');
+      }
       
       // Create production entry
       const productionId = this.generateProductionId();
@@ -90,14 +98,16 @@ class ProductionManagementAgent {
       // Save to database
       await this.db.saveProductionData(productionData);
       
-      // Trusted local callers may provide real source files instead of invoking generation.
-      productionData.portrait = contentData.media?.portrait === true;
-      // Generate video content
-      await this.generateVideoContent(productionData, contentData.media?.images);
-      
-      // Generate audio narration
-      await this.generateAudioNarration(productionData, contentData.media?.narration);
-      
+      productionData.portrait = media.portrait === true;
+      productionData.assets.video = { visualAssets: media.images, fps: 30, supplied: true };
+      productionData.timeline.videoGenerated = new Date().toISOString();
+      const audioPath = media.voice === 'flite'
+        ? await renderLocalVoice(this.formatScriptForTTS(script),
+          path.join(__dirname, '../data/audio', productionId + '_narration.wav'))
+        : media.narration;
+      productionData.assets.audio = { path: audioPath, supplied: media.voice === undefined };
+      productionData.timeline.audioGenerated = new Date().toISOString();
+
       await this.assembleVideo(productionData);
       await this.generateCaptions(productionData);
       
@@ -194,26 +204,6 @@ class ProductionManagementAgent {
     return Math.min(100, priority);
   }
 
-  async generateVideoContent(productionData, images) {
-    const visualAssets = images ?? [];
-    if (images === undefined) {
-      for (const prompt of this.createVisualPromptsFromScript(productionData.script)) {
-        visualAssets.push(...await this.aiVideoGenerator.generateVisualAssets(prompt));
-      }
-    }
-    if (!Array.isArray(visualAssets) || !visualAssets.length) throw new Error('Missing scene images');
-    productionData.assets.video = { visualAssets, fps: 30, supplied: images !== undefined };
-    productionData.timeline.videoGenerated = new Date().toISOString();
-  }
-
-  async generateAudioNarration(productionData, supplied) {
-    const script = this.formatScriptForTTS(productionData.script);
-    const destination = path.join(__dirname, '../data/audio', productionData.id + '_narration.mp3');
-    const audioPath = supplied ?? await this.aiVideoGenerator.generateTTSAudio(script, destination);
-    productionData.assets.audio = { path: audioPath, supplied: supplied !== undefined };
-    productionData.timeline.audioGenerated = new Date().toISOString();
-  }
-
   async generateCaptions(productionData) {
     this.logger.info('Generating captions...');
     
@@ -254,10 +244,10 @@ class ProductionManagementAgent {
 
   async assembleVideo(productionData) {
     const destination = path.join(__dirname, '../data/videos', productionData.id + '_final.mp4');
-    const result = await this.aiVideoGenerator.generateVideo(
-      productionData.script, productionData.assets.video.visualAssets, productionData.assets.audio.path,
-      destination, productionData.portrait
-    );
+    const result = await renderVideo({
+      images: productionData.assets.video.visualAssets, narration: productionData.assets.audio.path,
+      output: destination, portrait: productionData.portrait
+    });
     if (!result?.sha256 || !result.size || result.simulated) throw new Error('Missing verified video');
     productionData.assets.finalVideo = { ...result, path: destination, fileSize: result.size, format: 'mp4' };
   }
@@ -296,10 +286,6 @@ class ProductionManagementAgent {
       .sort((a, b) => b.priority - a.priority);
     
     return ready[0] || null;
-  }
-
-  createVisualPromptsFromScript(script) {
-    return [script.title];
   }
 }
 
