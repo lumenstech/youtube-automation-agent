@@ -64,15 +64,48 @@ function reviewDigest({ videoSha256, channelId, title, description, madeForKids,
   ])).digest('hex');
 }
 
-async function verifyPrivate(youtube, id, channelId) {
+async function confirmOwner(youtube, channelId) {
+  const mine = await youtube.channels.list({ part: ['id'], mine: true, maxResults: 2 });
+  if (mine.data?.items?.length !== 1 || mine.data.items[0]?.id !== channelId || mine.data.nextPageToken) {
+    throw new Error('YouTube authorization does not uniquely match the approved channel');
+  }
+}
+
+async function submittedId(receipt, digest) {
+  const existing = JSON.parse(await fs.readFile(receipt, 'utf8'));
+  if (existing.digest !== digest) throw new Error('This video already has a different submission');
+  if (existing.state !== 'submitted' || typeof existing.id !== 'string' || !videoId.test(existing.id)) {
+    throw new Error('Upload in progress or outcome unknown; reconcile in Studio before retrying');
+  }
+  if (existing.disclosureMismatch) throw new Error('Synthetic media disclosure mismatch. Check YouTube Studio.');
+  return existing.id;
+}
+
+async function verifyPrivate(youtube, id, review) {
   const { data } = await youtube.videos.list({ id: [id], part: ['snippet', 'status'] });
   const video = data?.items?.[0];
-  if (data?.items?.length !== 1 || video?.id !== id || video?.snippet?.channelId !== channelId ||
+  if (data?.items?.length !== 1 || video?.id !== id || video?.snippet?.channelId !== review.channelId ||
       video?.status?.privacyStatus !== 'private' || video.status.publishAt ||
       !['uploaded', 'processed'].includes(video.status.uploadStatus)) {
     throw new Error('Private upload readback failed; reconcile in Studio');
   }
+  const description = video.snippet.description;
+  if (video.snippet.title !== review.title || typeof description !== 'string' ||
+      description.replace(/\r\n/g, '\n') !== review.description.replace(/\r\n/g, '\n') ||
+      video.status.selfDeclaredMadeForKids !== review.madeForKids) {
+    throw new Error('Private upload readback failed. Check title, description, campaign link and audience in Studio.');
+  }
   return video.status.uploadStatus;
+}
+
+async function reconcilePrivate({ youtube, receiptDir = defaultReceipts, videoSha256, review }) {
+  const digest = reviewDigest({ ...review, videoSha256 });
+  if (digest !== review.approvedDigest) throw new Error('Scheduled review has changed');
+  const receipt = path.join(receiptDir, review.channelId + '-' + videoSha256 + '.json');
+  const id = await submittedId(receipt, digest);
+  await confirmOwner(youtube, review.channelId);
+  const uploadStatus = await verifyPrivate(youtube, id, review);
+  return { id, privacyStatus: 'private', uploadStatus, videoSha256, replayed: true };
 }
 
 async function uploadPrivate({ youtube, videoPath, channelId, title, description, madeForKids,
@@ -90,10 +123,7 @@ async function uploadPrivate({ youtube, videoPath, channelId, title, description
     const { sha256: videoSha256 } = await inspectVideo(file);
     const digest = reviewDigest({ videoSha256, channelId, title, description, madeForKids, containsSyntheticMedia });
     if (digest !== approvedDigest) throw new Error('Reviewed video or metadata has changed');
-    const mine = await youtube.channels.list({ part: ['id'], mine: true, maxResults: 2 });
-    if (mine.data?.items?.length !== 1 || mine.data.items[0]?.id !== channelId || mine.data.nextPageToken) {
-      throw new Error('YouTube authorization does not uniquely match the approved channel');
-    }
+    await confirmOwner(youtube, channelId);
     await fs.mkdir(receiptDir, { recursive: true, mode: 0o700 });
     const receipt = path.join(receiptDir, channelId + '-' + videoSha256 + '.json');
     let replayed = false;
@@ -104,16 +134,12 @@ async function uploadPrivate({ youtube, videoPath, channelId, title, description
       await fs.writeFile(receipt, JSON.stringify({ digest, state: 'submitting' }), { flag: 'wx', mode: 0o600 });
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const existing = JSON.parse(await fs.readFile(receipt, 'utf8'));
-      if (existing.digest !== digest) throw new Error('This video already has a different submission');
-      if (typeof existing.id !== 'string' || !videoId.test(existing.id)) {
-        throw new Error('Upload in progress or outcome unknown; reconcile in Studio before retrying');
-      }
-      id = existing.id;
+      id = await submittedId(receipt, digest);
       replayed = true;
     }
     if (!replayed) {
       const body = createReadStream(file);
+      let disclosureMismatch;
       try {
         const response = await youtube.videos.insert({
           part: ['snippet', 'status'], notifySubscribers: false,
@@ -125,6 +151,8 @@ async function uploadPrivate({ youtube, videoPath, channelId, title, description
         }, { retry: false });
         id = response.data?.id;
         if (typeof id !== 'string' || !videoId.test(id)) throw new Error('Missing upload ID');
+        const disclosure = response.data.status?.containsSyntheticMedia;
+        disclosureMismatch = disclosure !== containsSyntheticMedia && (containsSyntheticMedia || disclosure !== undefined);
       } catch {
         throw new Error('Upload outcome unknown; reconcile in Studio before retrying');
       } finally {
@@ -132,14 +160,15 @@ async function uploadPrivate({ youtube, videoPath, channelId, title, description
       }
       // Persist the ID before the readback. Retrying a failed read only repeats the read.
       const next = receipt + '.' + randomUUID();
-      await fs.writeFile(next, JSON.stringify({ digest, id, state: 'submitted' }), { mode: 0o600, flag: 'wx' });
+      await fs.writeFile(next, JSON.stringify({ digest, id, state: 'submitted', disclosureMismatch }), { mode: 0o600, flag: 'wx' });
       await fs.rename(next, receipt);
+      if (disclosureMismatch) throw new Error('Synthetic media disclosure mismatch. Check YouTube Studio.');
     }
-    const uploadStatus = await verifyPrivate(youtube, id, channelId);
+    const uploadStatus = await verifyPrivate(youtube, id, { channelId, title, description, madeForKids });
     return { id, privacyStatus: 'private', uploadStatus, videoSha256, replayed };
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
-module.exports = { inspectVideo, reviewDigest, uploadPrivate };
+module.exports = { inspectVideo, reviewDigest, uploadPrivate, reconcilePrivate };

@@ -1,4 +1,4 @@
-const { inspectVideo, reviewDigest, uploadPrivate } = require('../utils/private-upload');
+const { inspectVideo, reviewDigest, uploadPrivate, reconcilePrivate } = require('../utils/private-upload');
 const { Logger } = require('../utils/logger');
 
 class PublishingSchedulingAgent {
@@ -70,21 +70,40 @@ class PublishingSchedulingAgent {
         !(Date.parse(entry.publishTime) <= Date.now())) throw new Error('No approved upload is due');
     await this.db.claimScheduleEntry(entry);
     entry.status = 'uploading';
+    let result;
     try {
-      const result = await this.uploadToYouTube(entry);
-      entry.status = 'uploaded_private';
-      entry.youtubeId = result.id;
-      entry.youtubeUrl = 'https://www.youtube.com/watch?v=' + result.id;
-      entry.metadata.receipt = result;
-      entry.metadata.uploadedAt = new Date().toISOString();
-      await this.db.updateScheduleEntry(entry, ['uploading']);
-      return entry;
+      result = await this.uploadToYouTube(entry);
     } catch (error) {
       entry.status = 'failed';
       entry.error = 'Private upload failed. Check the receipt and Studio before retrying.';
       await this.db.updateScheduleEntry(entry, ['uploading']);
       throw error;
     }
+    return this.recordPrivateUpload(entry, result);
+  }
+
+  async reconcileContent(id) {
+    await this.loadPublishQueue();
+    const entry = this.publishQueue.find(e => e.id === id);
+    if (!entry || !['uploading', 'failed'].includes(entry.status) || !entry.metadata.review ||
+        !entry.metadata.video || entry.metadata.video.simulated) throw new Error('No interrupted review to reconcile');
+    const result = await reconcilePrivate({ youtube: this.youtube, receiptDir: this.receiptDir,
+      videoSha256: entry.metadata.video.sha256, review: entry.metadata.review });
+    return this.recordPrivateUpload(entry, result);
+  }
+
+  async recordPrivateUpload(entry, result) {
+    const previous = entry.status;
+    const metadata = JSON.stringify(entry.metadata);
+    entry.status = 'uploaded_private';
+    entry.error = null;
+    entry.youtubeId = result.id;
+    entry.youtubeUrl = 'https://www.youtube.com/watch?v=' + result.id;
+    entry.metadata.receipt = result;
+    entry.metadata.verifiedAt = new Date().toISOString();
+    if (!result.replayed) entry.metadata.uploadedAt = entry.metadata.verifiedAt;
+    await this.db.updateScheduleEntry(entry, [previous], metadata);
+    return entry;
   }
 
   async uploadToYouTube({ metadata }) {
@@ -118,6 +137,7 @@ class PublishingSchedulingAgent {
     
     return this.publishQueue
       .filter(entry => {
+        if (['failed', 'uploading'].includes(entry.status)) return true;
         const publishTime = new Date(entry.publishTime);
         return publishTime >= now && publishTime <= endDate;
       })

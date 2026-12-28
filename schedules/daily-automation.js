@@ -122,7 +122,8 @@ class DailyAutomation {
     const bufferDays = parseInt(await this.db.getSetting('content_buffer_days')) || 3;
     
     // Check if we have enough content scheduled
-    if (upcomingContent.length >= bufferDays) {
+    const buffered = upcomingContent.filter(entry => !['failed', 'uploading'].includes(entry.status));
+    if (buffered.length >= bufferDays) {
       return false;
     }
 

@@ -3,14 +3,36 @@
 const fs = require('node:fs/promises');
 const { inspectVideo, reviewDigest, uploadPrivate } = require('./utils/private-upload');
 
-async function main([command, file, reviewFile]) {
+async function connection() {
+  const { CredentialManager } = require('./utils/credential-manager');
+  const credentials = new CredentialManager();
+  if (!(await credentials.initialize())) throw new Error('Check your local credentials before uploading');
+  return credentials;
+}
+
+async function main([command, file, reviewFile, extra]) {
+  if (extra !== undefined) throw new Error('Too many arguments');
+  if (command === 'reconcile' && file && !reviewFile) {
+    const { Database } = require('./database/db');
+    const { PublishingSchedulingAgent } = require('./agents/publishing-scheduling-agent');
+    const db = new Database();
+    try {
+      await db.initialize();
+      const agent = new PublishingSchedulingAgent(db, await connection());
+      await agent.initialize();
+      const entry = await agent.reconcileContent(file);
+      return { id: entry.id, status: entry.status, receipt: entry.metadata.receipt };
+    } finally {
+      await db.close();
+    }
+  }
   if (command === 'inspect-script' && file) {
     const { scriptDigest } = require('./utils/reviewed-script');
     const source = JSON.parse(await fs.readFile(file, 'utf8'));
     return { digest: scriptDigest(source) };
   }
   if (!['inspect', 'upload', 'approve'].includes(command) || !file || !reviewFile) {
-    throw new Error('Expected inspect-script SOURCE.json, inspect|upload FILE METADATA.json or approve SCHEDULE_ID METADATA.json');
+    throw new Error('Expected inspect-script SOURCE.json, inspect|upload FILE METADATA.json, approve SCHEDULE_ID METADATA.json or reconcile SCHEDULE_ID');
   }
   const { title, description, channelId, madeForKids, containsSyntheticMedia, approvedDigest } =
     JSON.parse(await fs.readFile(reviewFile, 'utf8'));
@@ -33,9 +55,7 @@ async function main([command, file, reviewFile]) {
       await db.close();
     }
   }
-  const { CredentialManager } = require('./utils/credential-manager');
-  const credentials = new CredentialManager();
-  if (!(await credentials.initialize())) throw new Error('Check your local credentials before uploading');
+  const credentials = await connection();
   return uploadPrivate({ ...review, approvedDigest, videoPath: file, youtube: credentials.getYouTubeClient() });
 }
 

@@ -78,6 +78,18 @@ For integration from Node, call `inspectVideo(path)`, `reviewDigest({ videoSha25
 
 The uploader checks the OAuth channel, sends only a verified snapshot, then reads the exact video ID back to check channel, privacy and processing state. A result with `uploadStatus: "uploaded"` still needs processing. Check the cut, thumbnail and draft captions in Studio. The adapter sends only the video and approved fields. It leaves sidecar files local for review.
 
+## Recover a private upload
+
+The uploader checks the saved title, full description (including campaign links), owner audience declaration, channel and privacy. It checks for a conflicting synthetic media disclosure on the write response. YouTube omits that field from video reads. A metadata mismatch keeps the video on hold.
+
+If a scheduled upload stops, find its ID under `/schedule` on the local dashboard. Wait for any active uploader to finish. On the same installation, run the following command for an interrupted or failed entry.
+
+```sh
+node private-video.js reconcile SCHEDULE_ID
+```
+
+Recovery reads the existing receipt and YouTube record. It cannot send a video or change its visibility. It updates the queue only if the video and review still match. If the receipt is missing, has no confirmed video ID, or records a disclosure conflict, check YouTube Studio directly. Preserve the receipt and hold the upload. For a direct upload with an existing submitted receipt, repeat the original upload command with the same file and review to repeat only the verification.
+
 ## Generate from reviewed copy
 
 The local dashboard and scheduler use one operator-selected file. They never invent a script from a topic. Existing MP4s and the offline renderer above can skip this step.

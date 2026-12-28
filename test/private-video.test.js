@@ -30,7 +30,7 @@ const { restoreChannelSettings, nextUploadTime } = require('../utils/channel-set
 const source = { title: 'Review the measurement', description: 'Read the scale.', narration: 'Check the mark.' };
 const signed = { ...source, approvedScriptDigest: scriptDigest(source) };
 const review = { channelId: 'UC1234567890123456789012', title: 'Draft',
-  description: 'Review me', madeForKids: false, containsSyntheticMedia: true };
+  description: 'https://partwall.com/?utm_content=nyc01_long\n\nReview me', madeForKids: false, containsSyntheticMedia: true };
 const id = 'vTest123456';
 let directory, videoPath, proof, narration, images, approvedDigest;
 const temporary = name => path.join(directory, name);
@@ -60,10 +60,11 @@ function fixture(name) {
         const chunks = [];
         for await (const chunk of request.media.body) chunks.push(chunk);
         calls.push({ request, config, bytes: Buffer.concat(chunks) });
-        return { data: { id } };
+        return { data: { id, status: { containsSyntheticMedia: request.requestBody.status.containsSyntheticMedia } } };
       },
-      list: async () => ({ data: { items: [{ id, snippet: { channelId: review.channelId },
-        status: { privacyStatus: 'private', uploadStatus: 'processed' } }] } })
+      list: async () => ({ data: { items: [{ id, snippet: { channelId: review.channelId, title: review.title,
+        description: review.description.replace(/\n/g, '\r\n') },
+        status: { privacyStatus: 'private', uploadStatus: 'processed', selfDeclaredMadeForKids: review.madeForKids } }] } })
     }
   };
   return { options, calls };
@@ -153,6 +154,42 @@ test('failed readback preserves the remote ID and repeats only the GET', async (
   assert.equal(calls.length, 1);
 });
 
+test('rejects changed campaign text or audience and only repeats readback', async () => {
+  const { options, calls } = fixture('metadata');
+  const list = options.youtube.videos.list;
+  for (const change of [
+    v => { v.snippet.description = 'Review me'; },
+    v => { v.snippet.description = review.description.replace('nyc01_long', 'nyc01_short'); },
+    v => { v.snippet.title = 'A different title'; },
+    v => { v.status.selfDeclaredMadeForKids = true; },
+    v => { delete v.status.selfDeclaredMadeForKids; }
+  ]) {
+    options.youtube.videos.list = async () => {
+      const response = await list();
+      change(response.data.items[0]);
+      return response;
+    };
+    await assert.rejects(uploadPrivate(options), /readback failed/);
+  }
+  options.youtube.videos.list = list;
+  assert.equal((await uploadPrivate(options)).replayed, true);
+  assert.equal(calls.length, 1);
+});
+
+test('a missing or conflicting positive disclosure stays on hold across retries', async () => {
+  for (const echoed of [false, undefined]) {
+    const { options, calls } = fixture('disclosure-' + echoed);
+    const insert = options.youtube.videos.insert;
+    options.youtube.videos.insert = async (...args) => {
+      const response = await insert(...args);
+      response.data.status.containsSyntheticMedia = echoed;
+      return response;
+    };
+    for (let i = 0; i < 2; i++) await assert.rejects(uploadPrivate(options), /disclosure mismatch/);
+    assert.equal(calls.length, 1);
+  }
+});
+
 test('ambiguous insert and concurrent retries cannot double submit', async () => {
   const { options } = fixture('ambiguous');
   let count = 0;
@@ -177,6 +214,72 @@ async function sqlite(t) {
   await db.createTables();
   return db;
 }
+
+test('interrupted uploads stay visible and recover only from a matching durable receipt', async t => {
+  const db = await sqlite(t);
+  const { options, calls } = fixture('restart');
+  const scheduler = new PublishingSchedulingAgent(db, { getYouTubeClient: () => options.youtube }, options);
+  await scheduler.initialize();
+  await db.executeQuery("INSERT INTO productions(id, status) VALUES ('restart', 'ready')");
+  const entry = await db.saveScheduleEntry({ productionId: 'restart', title: review.title, priority: 1,
+    publishTime: new Date(1).toISOString(), status: 'scheduled',
+    metadata: { video: proof, review: { ...review, approvedDigest } } });
+  await db.claimScheduleEntry(entry);
+  assert.equal((await db.getUpcomingSchedule())[0].status, 'uploading');
+  assert.equal((await scheduler.getUpcomingSchedule())[0].status, 'uploading');
+  assert.equal(await scheduler.processPublishQueue(), 0);
+  await assert.rejects(scheduler.reconcileContent(entry.id), { code: 'ENOENT' });
+  await fs.mkdir(options.receiptDir);
+  const file = path.join(options.receiptDir, review.channelId + '-' + proof.sha256 + '.json');
+  const receipt = { digest: approvedDigest, state: 'submitted', id };
+  for (const bad of [{ state: 'submitting' }, { digest: '0'.repeat(64) }, { id: 'x' }, { disclosureMismatch: true }]) {
+    await fs.writeFile(file, JSON.stringify({ ...receipt, ...bad }));
+    await assert.rejects(scheduler.reconcileContent(entry.id));
+  }
+  await fs.writeFile(file, JSON.stringify(receipt));
+  const list = options.youtube.videos.list;
+  options.youtube.videos.list = async () => ({ data: { items: [] } });
+  await assert.rejects(scheduler.reconcileContent(entry.id), /readback failed/);
+  assert.equal((await db.getUpcomingSchedule())[0].status, 'uploading');
+  options.youtube.videos.list = list;
+  const saved = await scheduler.reconcileContent(entry.id);
+  assert.equal(saved.status, 'uploaded_private');
+  assert.equal(saved.metadata.receipt.replayed, true);
+  assert.equal(saved.youtubeId, id);
+  assert.equal((await db.getUpcomingSchedule()).length, 0);
+  await assert.rejects(scheduler.reconcileContent(entry.id));
+  assert.equal(calls.length, 0);
+});
+
+test('visible recovery entries never fill the daily generation buffer', async t => {
+  const db = await sqlite(t);
+  await db.setSetting('content_buffer_days', '3');
+  const upcoming = [{ status: 'uploading' }, { status: 'failed' }, { status: 'failed' }];
+  const automation = new DailyAutomation({ publishing: { getUpcomingSchedule: async () => upcoming } }, db);
+  assert.equal(await automation.shouldGenerateContentToday(), true);
+  upcoming.push({ status: 'scheduled' }, { status: 'scheduled' }, { status: 'scheduled' });
+  assert.equal(await automation.shouldGenerateContentToday(), false);
+});
+
+test('recovery cannot claim a different review during a provider read', async t => {
+  const db = await sqlite(t);
+  const { options, calls } = fixture('changed-queue');
+  await uploadPrivate(options);
+  const agent = new PublishingSchedulingAgent(db, { getYouTubeClient: () => options.youtube }, options);
+  await agent.initialize();
+  await db.executeQuery("INSERT INTO productions(id, status) VALUES ('changed', 'ready')");
+  const entry = await db.saveScheduleEntry({ productionId: 'changed', title: review.title, priority: 1,
+    publishTime: new Date(1).toISOString(), status: 'failed',
+    metadata: { video: proof, review: { ...review, approvedDigest } } });
+  const list = options.youtube.videos.list;
+  options.youtube.videos.list = async () => {
+    await db.executeQuery("UPDATE publish_schedule SET metadata='{}' WHERE id=?", [entry.id]);
+    return list();
+  };
+  await assert.rejects(agent.reconcileContent(entry.id), /Queue entry changed/);
+  assert.equal((await db.getPublishQueue())[0].status, 'failed');
+  assert.equal(calls.length, 1);
+});
 
 test('production → SQLite review → restart → atomic queue claim → verified private receipt', async t => {
   const db = await sqlite(t);
