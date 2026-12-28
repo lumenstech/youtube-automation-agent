@@ -1,10 +1,11 @@
 const express = require('express');
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { Logger } = require('./utils/logger');
 const { Database } = require('./database/db');
 const { CredentialManager } = require('./utils/credential-manager');
 const { ContentStrategyAgent } = require('./agents/content-strategy-agent');
-const { ScriptWriterAgent } = require('./agents/script-writer-agent');
+const { ScriptWriterAgent, generateReviewedContent } = require('./agents/script-writer-agent');
 const { ThumbnailDesignerAgent } = require('./agents/thumbnail-designer-agent');
 const { SEOOptimizerAgent } = require('./agents/seo-optimizer-agent');
 const { ProductionManagementAgent } = require('./agents/production-management-agent');
@@ -108,8 +109,7 @@ class YouTubeAutomationAgent {
     this.app.post('/generate', async (req, res) => {
       try {
         if (!req.is('application/json')) return res.status(415).json({ success: false });
-        const { topic, style, length } = req.body;
-        const result = await this.generateContent(topic, style, length);
+        const result = await this.generateContent(req.body?.topic);
         res.json({ success: true, result });
       } catch (error) {
         res.status(500).json({ success: false, error: error.message });
@@ -142,43 +142,8 @@ class YouTubeAutomationAgent {
     });
   }
 
-  async generateContent(topic = null, style = null, length = 'medium') {
-    this.logger.info('Starting content generation pipeline...');
-    
-    // Step 1: Strategy
-    const strategy = await this.agents.strategy.generateContentStrategy(topic);
-    this.logger.info(`Strategy generated: ${strategy.topic}`);
-    
-    // Step 2: Script Writing
-    const script = await this.agents.scriptWriter.generateScript(strategy);
-    this.logger.info(`Script generated: ${script.title}`);
-    
-    // Step 3: Thumbnail Design
-    const thumbnail = await this.agents.thumbnailDesigner.generateThumbnail(script);
-    this.logger.info('Thumbnail generated');
-    
-    // Step 4: SEO Optimization
-    const seoData = await this.agents.seoOptimizer.optimize(script, strategy);
-    this.logger.info('SEO optimization complete');
-    
-    // Step 5: Production Management
-    const productionData = await this.agents.production.processContent({
-      strategy,
-      script,
-      thumbnail,
-      seo: seoData
-    });
-    this.logger.info('Production processing complete');
-    
-    // Production was saved during rendering. Queue the verified file for review.
-    const { id: contentId } = await this.agents.publishing.scheduleContent(productionData);
-    this.logger.info(`Content saved with ID: ${contentId}`);
-    
-    return {
-      contentId,
-      title: script.title,
-      scheduledFor: productionData.scheduledPublishTime
-    };
+  async generateContent(topic = null) {
+    return generateReviewedContent(this.agents, this.db, topic);
   }
 
   async start() {

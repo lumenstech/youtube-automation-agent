@@ -180,7 +180,7 @@
                 </div>
                 <div class="status-card">
                     <h3 id="published-count">-</h3>
-                    <p>Channel videos</p>
+                    <p>Videos analyzed this week</p>
                 </div>
                 <div class="status-card">
                     <h3 id="next-generation">-</h3>
@@ -188,7 +188,7 @@
                 </div>
             </div>
             <div style="text-align: center;">
-                <button class="btn" onclick="generateContent()">🎬 Generate Content Now</button>
+                <button class="btn" onclick="generateContent()">🎬 Render Reviewed Script</button>
                 <button class="btn" onclick="viewAnalytics()">📊 View Analytics</button>
                 <button class="btn" onclick="viewSchedule()">📅 View Schedule</button>
             </div>
@@ -263,10 +263,10 @@
                 // Load analytics
                 try {
                     const analyticsResponse = await fetch('/analytics');
-                    const analyticsData = await analyticsResponse.json();
+                    const analyticsData = analyticsResponse.ok ? await analyticsResponse.json() : null;
                     updateMetrics(analyticsData);
                 } catch (error) {
-                    console.log('Analytics not available yet');
+                    updateMetrics(null);
                 }
                 
             } catch (error) {
@@ -317,10 +317,10 @@
         }
 
         function updateMetrics(data) {
-            const total = data?.totalVideos;
+            const total = data?.available ? data.totalVideos : null;
             document.getElementById('published-count').textContent = total ?? '—';
             document.getElementById('performance-metrics').textContent =
-                data?.averagePerformanceScore != null ? 'Average score ' + data.averagePerformanceScore : 'No metrics available';
+                data?.available ? 'Average local score ' + data.averagePerformanceScore : 'YouTube analytics unavailable';
         }
 
         function formatUptime(seconds) {
@@ -330,19 +330,19 @@
         }
         
         async function generateContent() {
-            if (confirm('Generate content now? This will create a new video for your channel.')) {
+            if (confirm('Render the approved local script? This can incur provider charges.')) {
                 try {
                     const response = await fetch('/generate', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ topic: null, style: 'story' })
+                        body: JSON.stringify({})
                     });
                     const result = await response.json();
                     if (!response.ok || !result.success) throw new Error('Generation failed');
                     alert('Ready for review: ' + result.result.title);
                     refreshDashboard();
                 } catch (error) {
-                    alert('Content generation failed. Please try again.');
+                    alert('Generation stopped. Check the reviewed script and previous attempts before retrying.');
                 }
             }
         }

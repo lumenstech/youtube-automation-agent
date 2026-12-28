@@ -30,10 +30,10 @@ class SEOOptimizerAgent {
       this.logger.info(`Optimizing SEO for: ${script.title}`);
       
       // Generate optimized title
-      const title = await this.optimizeTitle(script.title, strategy);
+      const title = script.approvedScriptDigest ? script.title : await this.optimizeTitle(script.title, strategy);
       
       // Generate description
-      const description = await this.generateDescription(script, strategy);
+      const description = script.approvedScriptDigest ? script.description : await this.generateDescription(script, strategy);
       
       // Extract and optimize tags
       const tags = await this.generateTags(script, strategy);

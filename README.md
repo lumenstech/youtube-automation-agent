@@ -22,7 +22,7 @@ const result = await renderVideo({
 });
 ```
 
-The renderer fits each image to the frame, divides narration time across the scenes, encodes H.264/AAC and decodes both tracks before returning a SHA-256 checksum. The destination must be new. Missing images or narration stop the render. The production agent also accepts local assets in `media: { images, narration, portrait }` from a trusted Node caller.
+The renderer fits each image to the frame, divides narration time across the scenes, encodes H.264/AAC and decodes both tracks before returning a SHA-256 checksum. The destination must be new. Missing images or narration stop the render. For jobs that use `ProductionManagementAgent`, supply a reviewed script from `ScriptWriterAgent`. Trusted Node callers can provide the local assets in `media: { images, narration, portrait }`.
 
 ## Review a video
 
@@ -62,9 +62,21 @@ For integration from Node, call `inspectVideo(path)`, `reviewDigest({ videoSha25
 
 The uploader checks the OAuth channel, sends only a verified snapshot, then reads the exact video ID back to check channel, privacy and processing state. A result with `uploadStatus: "uploaded"` still needs processing. Check the cut, thumbnail and draft captions in Studio. The adapter sends only the video and approved fields. It leaves sidecar files local for review.
 
+## Generate from reviewed copy
+
+The local dashboard and scheduler use one operator-selected file. They never invent a script from a topic. Existing MP4s and the offline renderer above can skip this step.
+
+1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact copy to be spoken, with no bracketed placeholders.
+2. Run `node private-video.js inspect-script script.review.json` and review every field. After approval, add the printed digest as `approvedScriptDigest` in that file.
+3. Configure YouTube and OpenAI credentials. Set `REVIEWED_SCRIPT_FILE` to the absolute path in the project’s `.env` and run `npm start`. The loopback dashboard can trigger generation but cannot set the file, approve a review or publish. Both manual and scheduled rendering can incur provider charges.
+4. To enable the daily check at 06:00 server time, set `ENABLE_DAILY_GENERATION=true`. Restart after changing settings. Process variables take precedence over `.env`, then the saved channel configuration supplies missing values. The preferred upload time uses the server time zone.
+5. Review the resulting MP4 separately. The queue checks for approved private uploads every 15 minutes.
+
+Each script digest gets one paid generation attempt per database. Before retrying an interrupted attempt, stop the scheduler and reconcile provider charges and existing files. Only an operator can clear the corresponding `generation:<digest>` key in the SQLite `settings` table. Upload receipts are independent and must be retained.
+
 ## Queue and recovery
 
-For the legacy local dashboard, configure YouTube and OpenAI credentials, then run `npm start`. It listens on loopback. Manual generation can incur provider charges. Scheduled generation requires `ENABLE_DAILY_GENERATION=true` in the process environment. The scheduler stages drafts for operator review and checks for approved entries every 15 minutes. The HTTP dashboard cannot approve or publish. Legacy unreviewed entries are held. Re-render old simulated outputs before reviewing.
+Legacy unreviewed entries are held. Re-render old simulated outputs before reviewing. The dashboard uses only recent reports marked as retrieved from YouTube. If reports are missing or inaccessible, metrics are unavailable. The local score uses observed views, retention and engagement.
 
 All senders for a given channel must share one durable filesystem supporting exclusive file creation and atomic rename. The default receipt directory is `data/private-uploads/`. Do not rotate or delete receipts during normal operations.
 

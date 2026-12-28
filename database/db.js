@@ -253,6 +253,14 @@ class Database {
   }
 
   // Script methods
+  async claimScript(digest) {
+    const { changes } = await this.executeQuery(
+      'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+      ['generation:' + digest, new Date().toISOString()]
+    );
+    if (changes !== 1) throw new Error('This script already has a generation attempt');
+  }
+
   async saveScript(script) {
     const id = this.generateId('script');
     await this.executeQuery(
@@ -486,6 +494,9 @@ class Database {
     
     return rows.map(row => ({
       ...row,
+      videoId: row.video_id,
+      analyzedAt: row.analyzed_at.replace(' ', 'T') + 'Z',
+      performance: { score: row.performance_score, grade: row.performance_grade },
       videoDetails: JSON.parse(row.video_details || '{}'),
       analytics: JSON.parse(row.analytics_data || '{}'),
       thumbnailMetrics: JSON.parse(row.thumbnail_metrics || '{}'),

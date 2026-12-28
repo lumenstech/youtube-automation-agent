@@ -1,3 +1,4 @@
+const { generateReviewedContent } = require('../agents/script-writer-agent');
 const { Logger } = require('../utils/logger');
 
 class DailyAutomation {
@@ -98,45 +99,10 @@ class DailyAutomation {
         return;
       }
 
-      // Generate content strategy
-      const strategy = await this.agents.strategy.generateContentStrategy();
-      this.logger.info(`Generated strategy: ${strategy.topic}`);
-
-      // Generate script
-      const script = await this.agents.scriptWriter.generateScript(strategy);
-      this.logger.info(`Generated script: ${script.title}`);
-
-      // Generate thumbnail
-      const thumbnail = await this.agents.thumbnailDesigner.generateThumbnail(script);
-      this.logger.info('Generated thumbnail');
-
-      // Optimize SEO
-      const seoData = await this.agents.seoOptimizer.optimize(script, strategy);
-      this.logger.info('Completed SEO optimization');
-
-      // Process through production
-      const productionData = await this.agents.production.processContent({
-        strategy,
-        script,
-        thumbnail,
-        seo: seoData
-      });
-      this.logger.info(`Production completed: ${productionData.id}`);
-
-      // Stage for operator review
-      await this.agents.publishing.scheduleContent(productionData);
-      await this.db.setSetting('last_content_generation', new Date().toISOString());
-      this.logger.info('Video awaiting review');
-
+      const result = await generateReviewedContent(this.agents, this.db);
       timer.end();
-      this.logger.success('Daily content generation completed successfully');
-
-      // Log the event
-      await this.logAutomationEvent('daily_content_generation', 'success', {
-        contentId: productionData.id,
-        topic: strategy.topic,
-        scheduledFor: productionData.scheduledPublishTime
-      });
+      this.logger.success('Video awaiting review');
+      await this.logAutomationEvent('daily_content_generation', 'success', result);
 
     } catch (error) {
       this.logger.error('Daily content generation failed:', error);
@@ -161,7 +127,7 @@ class DailyAutomation {
     }
 
     // Check posting frequency settings
-    const frequency = await this.db.getSetting('posting_frequency') || 'daily';
+    const frequency = await this.db.getSetting('posting_frequency') || process.env.POSTING_FREQUENCY || 'daily';
     const lastGeneration = await this.db.getSetting('last_content_generation');
     
     if (lastGeneration) {
@@ -251,6 +217,8 @@ class DailyAutomation {
       // Analyze performance of last week's content
       const weeklyAnalytics = await this.agents.analytics.getRecentAnalytics(7);
       
+      if (!weeklyAnalytics.available) return;
+
       // Update content strategy based on performance
       if (weeklyAnalytics.topPerformers.length > 0) {
         const bestPerformingTopics = weeklyAnalytics.topPerformers

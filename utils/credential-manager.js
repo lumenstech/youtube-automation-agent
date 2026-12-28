@@ -3,6 +3,7 @@ const path = require('path');
 const { google } = require('googleapis');
 const inquirer = require('inquirer');
 const chalk = require('chalk');
+const { restoreChannelSettings } = require('./channel-settings');
 const { Logger } = require('./logger');
 
 class CredentialManager {
@@ -29,6 +30,7 @@ class CredentialManager {
     try {
       const data = await fs.readFile(this.credentialsPath, 'utf8');
       this.credentials = JSON.parse(data);
+      restoreChannelSettings(this.credentials);
     } catch (error) {
       this.credentials = {};
     }
@@ -375,6 +377,7 @@ class CredentialManager {
     const missing = [];
 
     for (const service of requiredCredentials) {
+      if (service === 'openai' && process.env.OPENAI_API_KEY) continue;
       if (!this.credentials[service]) {
         missing.push(service);
       }

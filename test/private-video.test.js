@@ -14,13 +14,21 @@ const { renderVideo } = require('../utils/render-video');
 // Silence the application's file logger, leaving media and queue logic intact.
 const logger = require.resolve('../utils/logger');
 require.cache[logger] = { loaded: true, exports: { Logger: class {
-  info() {} error() {} success() {} warn() {}
+  info() {} error() {} success() {} warn() {} startTimer() { return { end() {} }; }
 } } };
 const { Database } = require('../database/db');
 const { DailyAutomation } = require('../schedules/daily-automation');
 const { PublishingSchedulingAgent } = require('../agents/publishing-scheduling-agent');
 const { ProductionManagementAgent } = require('../agents/production-management-agent');
 
+const { scriptDigest } = require('../utils/reviewed-script');
+const { ScriptWriterAgent, generateReviewedContent } = require('../agents/script-writer-agent');
+const { ContentStrategyAgent } = require('../agents/content-strategy-agent');
+const { SEOOptimizerAgent } = require('../agents/seo-optimizer-agent');
+const { AnalyticsOptimizationAgent } = require('../agents/analytics-optimization-agent');
+const { restoreChannelSettings, nextUploadTime } = require('../utils/channel-settings');
+const source = { title: 'Review the measurement', description: 'Read the scale.', narration: 'Check the mark.' };
+const signed = { ...source, approvedScriptDigest: scriptDigest(source) };
 const review = { channelId: 'UC1234567890123456789012', title: 'Draft',
   description: 'Review me', madeForKids: false, containsSyntheticMedia: true };
 const id = 'vTest123456';
@@ -157,7 +165,7 @@ test('production → SQLite review → restart → atomic queue claim → verifi
   const { options, calls } = fixture('queue');
   const production = new ProductionManagementAgent(db, {});
   await production.initialize();
-  const script = { title: 'Test', mainContent: { sections: [{ title: 'Sample', content: 'Text' }] } };
+  const script = await new ScriptWriterAgent(db).generateScript({ topic: source.title }, signed);
   const item = await production.processContent({ media: { images, narration }, strategy: {
     bestPublishTime: new Date(1).toISOString()
   }, script, seo: {} });
@@ -196,4 +204,127 @@ test('production → SQLite review → restart → atomic queue claim → verifi
   const automation = new DailyAutomation({ publishing: other }, db);
   await automation.logAutomationEvent('queue_processing', 'success', { privateUploadCount: 1 });
   assert.equal((await db.getRow('SELECT COUNT(*) n FROM automation_events')).n, 1);
+});
+
+test('only approved local copy reaches generation, once per script, including scheduled runs', async t => {
+  const db = await sqlite(t);
+  const prior = process.env.REVIEWED_SCRIPT_FILE;
+  t.after(() => {
+    if (prior === undefined) delete process.env.REVIEWED_SCRIPT_FILE;
+    else process.env.REVIEWED_SCRIPT_FILE = prior;
+  });
+  delete process.env.REVIEWED_SCRIPT_FILE;
+  const agents = {
+    strategy: new ContentStrategyAgent(db, {}),
+    scriptWriter: new ScriptWriterAgent(db),
+    thumbnailDesigner: { generateThumbnail: async () => null },
+    seoOptimizer: new SEOOptimizerAgent(db),
+    production: new ProductionManagementAgent(db, {}),
+    publishing: new PublishingSchedulingAgent(db)
+  };
+  await agents.production.initialize();
+  const calls = [];
+  agents.production.aiVideoGenerator.generateVisualAssets = async prompt => {
+    calls.push(prompt);
+    return images;
+  };
+  agents.production.aiVideoGenerator.generateTTSAudio = async text => {
+    calls.push(text);
+    return narration;
+  };
+  await assert.rejects(generateReviewedContent(agents, db), /REVIEWED_SCRIPT_FILE/);
+  await assert.rejects(agents.scriptWriter.generateScript({ topic: 'Explainer' }), /REVIEWED_SCRIPT_FILE/);
+  const file = temporary('script.review.json');
+  process.env.REVIEWED_SCRIPT_FILE = file;
+  for (const change of [{ approvedScriptDigest: '' }, { title: 'Edited' }, { description: 'Edited' },
+    { narration: 'Unapproved' }, { narration: '[Specific case study]' }, { narration: '{{Person}}' }]) {
+    await fs.writeFile(file, JSON.stringify({ ...signed, ...change }));
+    await assert.rejects(generateReviewedContent(agents, db), /approval|placeholder/);
+  }
+  await fs.writeFile(file, JSON.stringify(signed));
+  const { stdout } = await exec(process.execPath, [path.resolve(__dirname, '../private-video.js'), 'inspect-script', file]);
+  assert.equal(JSON.parse(stdout).digest, signed.approvedScriptDigest);
+  await assert.rejects(generateReviewedContent(agents, db, 'Other'), /differs/);
+  const validScript = await agents.scriptWriter.generateScript({ topic: source.title });
+  const staleScript = { ...validScript, fullScript: 'Substituted after approval' };
+  await assert.rejects(agents.production.processContent({ script: staleScript }), /approval/);
+  assert.deepEqual(calls, []);
+  assert.equal((await db.getRow('SELECT COUNT(*) n FROM productions')).n, 0);
+  const scheduler = new DailyAutomation(agents, db);
+  await scheduler.runDailyContentGeneration();
+  const item = agents.production.pipeline.at(-1);
+  assert.equal(item?.status, 'ready');
+  t.after(async () => {
+    for (const file of [item.assets.script.originalPath, item.assets.script.ttsPath,
+      item.assets.finalVideo.path, item.assets.captions.path]) await fs.unlink(file);
+  });
+  const [entry] = await db.getPublishQueue();
+  assert.equal(entry.status, 'needs_review');
+  assert.equal(entry.metadata.seo.title, source.title);
+  assert.equal(entry.metadata.seo.description, source.description);
+  assert.equal(await fs.readFile(item.assets.script.ttsPath, 'utf8'), source.narration);
+  await assert.rejects(generateReviewedContent(agents, db), /already/);
+  await assert.rejects(db.claimScript(signed.approvedScriptDigest), /already/);
+  assert.deepEqual(calls, [source.title, source.narration]);
+});
+
+test('channel and scheduling settings survive a restart and privacy remains private', async t => {
+  const env = { DEFAULT_PRIVACY_STATUS: 'public', WEBSITE_URL: 'https://example.com' };
+  restoreChannelSettings({ channel: { channelName: 'Example', defaultPrivacy: 'public', websiteUrl: 'old' },
+    content: { postingFrequency: 'weekly', preferredPostTime: '10:42', competitorChannels: ['a', 'b'] } }, env);
+  assert.equal(env.DEFAULT_PRIVACY_STATUS, 'private');
+  assert.equal(env.WEBSITE_URL, 'https://example.com');
+  assert.equal(env.CHANNEL_NAME, 'Example');
+  assert.equal(env.COMPETITOR_CHANNELS, 'a,b');
+  const now = new Date(2026, 5, 10, 11);
+  const next = new Date(nextUploadTime(env.PREFERRED_POST_TIME, now));
+  assert.deepEqual([next.getDate(), next.getHours(), next.getMinutes()], [11, 10, 42]);
+  assert.throws(() => nextUploadTime('25:00'), /Invalid/);
+  const db = await sqlite(t);
+  const prior = process.env.POSTING_FREQUENCY;
+  t.after(() => {
+    if (prior === undefined) delete process.env.POSTING_FREQUENCY;
+    else process.env.POSTING_FREQUENCY = prior;
+  });
+  process.env.POSTING_FREQUENCY = env.POSTING_FREQUENCY;
+  await db.setSetting('last_content_generation', new Date(Date.now() - 2 * 86400000).toISOString());
+  const scheduler = new DailyAutomation({ publishing: new PublishingSchedulingAgent(db) }, db);
+  assert.equal(await scheduler.shouldGenerateContentToday(), false);
+});
+
+test('failed, empty and legacy simulated analytics stay unavailable, real reports survive restart', async t => {
+  const db = await sqlite(t);
+  const agent = new AnalyticsOptimizationAgent(db);
+  agent.youtube = { videos: { list: async () => ({ data: { items: [{
+    snippet: { title: 'Draft', description: 'Details' }, contentDetails: { duration: 'PT10S' },
+    statistics: { viewCount: '52', likeCount: '3', commentCount: '1' }
+  }] } }) } };
+  const reports = { query: async () => { throw new Error('Provider error'); } };
+  agent.youtubeAnalytics = { reports };
+  await assert.rejects(agent.analyzeVideoPerformance(id), /unavailable/);
+  assert.equal(await agent.getDemographicsAnalytics(id), null);
+  assert.equal(await agent.analyzeThumbnailPerformance(id), null);
+  reports.query = async () => ({ data: { rows: [] } });
+  await assert.rejects(agent.analyzeVideoPerformance(id), /unavailable/);
+  assert.equal((await db.getRow('SELECT COUNT(*) n FROM analytics_reports')).n, 0);
+  await db.executeQuery("INSERT INTO analytics_reports(id, video_id, analytics_data) VALUES ('old', 'fake', '{}')");
+  await agent.loadHistoricalData();
+  assert.deepEqual(await agent.getRecentAnalytics(), {
+    available: false, totalVideos: null, averagePerformanceScore: null, topPerformers: [], insights: []
+  });
+  reports.query = async ({ metrics, dimensions }) => {
+    if (metrics === 'viewerPercentage' || metrics.startsWith('impressions')) throw new Error('Unavailable');
+    if (metrics.startsWith('estimatedMinutes')) return { data: { rows: [[3, 5, 50]] } };
+    return { data: { rows: [[dimensions === 'day' ? '2026-04-15' : 'SEARCH', 12]] } };
+  };
+  const report = await agent.analyzeVideoPerformance(id);
+  assert.equal(report.analytics.views.totalViews, 12);
+  assert.equal(report.thumbnailMetrics, null);
+  assert.equal(report.analytics.demographics, null);
+  const restart = new AnalyticsOptimizationAgent(db);
+  await restart.loadHistoricalData();
+  const summary = await restart.getRecentAnalytics();
+  assert.equal(summary.available, true);
+  assert.equal(summary.totalVideos, 1);
+  assert.equal(summary.averagePerformanceScore, report.performance.score);
 });

@@ -16,7 +16,7 @@ class YouTubeAutomationSetup {
     console.log(chalk.cyan.bold('\n🎬 YouTube Automation Agent Setup'));
     console.log(chalk.gray('═'.repeat(60)));
     console.log(chalk.cyan('Welcome to the YouTube Automation Agent setup wizard!'));
-    console.log(chalk.gray('This will configure your system for fully automated YouTube content creation.\n'));
+    console.log(chalk.gray('This configures reviewed video generation and private uploads.\n'));
 
     try {
       // Step 1: Create directories
@@ -47,7 +47,7 @@ class YouTubeAutomationSetup {
       console.log(chalk.white('3. Review all drafts before scheduling a private upload'));
       
       console.log(chalk.gray('\n═'.repeat(60)));
-      console.log(chalk.yellow('🤖 Your YouTube channel is now fully automated!'));
+      console.log(chalk.yellow('Review mode is ready. Configure a reviewed script before generating a video.'));
 
     } catch (error) {
       console.log(chalk.red.bold('\n❌ Setup failed!'));
@@ -106,6 +106,7 @@ LOG_LEVEL=info
 YOUTUBE_REGION=US
 DEFAULT_PRIVACY_STATUS=private
 ENABLE_DAILY_GENERATION=false
+REVIEWED_SCRIPT_FILE=
 
 # Content Settings
 AUTO_SHORTEN_CONTENT=true
@@ -139,8 +140,8 @@ RETRY_ATTEMPTS=3
 RETRY_DELAY=5000
 
 # Automation Settings
-DAILY_CONTENT_ENABLED=true
-AUTO_PUBLISH_ENABLED=true
+DAILY_CONTENT_ENABLED=false
+AUTO_PUBLISH_ENABLED=false
 OPTIMIZATION_ENABLED=true
 CONTENT_BUFFER_DAYS=3
 MAX_DAILY_POSTS=1
@@ -155,8 +156,13 @@ SAVE_SCREENSHOTS=false
 SCREENSHOT_PATH=./debug/screenshots
 `;
 
-    await fs.writeFile(path.join(__dirname, '.env'), envContent);
-    console.log(chalk.green('✅ Environment file created'));
+    try {
+      await fs.writeFile(path.join(__dirname, '.env'), envContent, { flag: 'wx', mode: 0o600 });
+      console.log(chalk.green('✅ Environment file created'));
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      console.log(chalk.yellow('Keeping the existing .env settings'));
+    }
   }
 
   generateJWTSecret() {
