@@ -87,6 +87,24 @@ test('renders synchronized portrait audio + video, protects existing outputs and
   await assert.rejects(inspectVideo(file), /synchronized/);
 });
 
+test('fragmented browser-style MP4 validates and streams the reviewed bytes privately', async () => {
+  const file = temporary('browser.mp4');
+  await exec('ffmpeg', ['-v', 'error', '-nostdin', '-i', videoPath, '-c', 'copy',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', file]);
+  const fragment = await inspectVideo(file);
+  assert.equal(fragment.width, proof.width);
+  assert.equal(fragment.height, proof.height);
+  assert.ok(Math.abs(fragment.duration - proof.duration) < 0.5);
+  const { options, calls } = fixture('fragmented');
+  await uploadPrivate({ ...options, videoPath: file,
+    approvedDigest: reviewDigest({ ...review, videoSha256: fragment.sha256 }) });
+  assert.equal(calls.length, 1);
+  const bytes = await fs.readFile(file);
+  assert.deepEqual(calls[0].bytes, bytes);
+  await fs.writeFile(file, bytes.subarray(0, Math.floor(bytes.length / 2)));
+  await assert.rejects(inspectVideo(file));
+});
+
 test('requires exact review and a single matching channel', async () => {
   const { options, calls } = fixture('fail-closed');
   for (const change of [{ simulated: true }, { approvedDigest: undefined }, { title: 'changed' },

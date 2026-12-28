@@ -25,14 +25,17 @@ async function inspectVideo(videoPath) {
   const file = path.resolve(videoPath);
   const opts = { timeout: 20 * 60 * 1000, maxBuffer: 1024 * 1024 };
   const input = ['-protocol_whitelist', 'file', '-f', 'mov', '-i', file];
-  const { stdout } = await run('ffprobe', ['-v', 'error', ...input, '-show_entries',
-    'format=duration:stream=codec_type,codec_name,width,height,duration,nb_frames', '-of', 'json'], opts);
+  // Browser-produced fragmented MP4s often omit nb_frames in their headers.
+  // Count actual packets in each track and still require a complete decode.
+  const { stdout, stderr } = await run('ffprobe', ['-v', 'error', ...input, '-count_packets', '-show_entries',
+    'format=duration:stream=codec_type,codec_name,width,height,duration,nb_read_packets', '-of', 'json'], opts);
+  if (stderr.trim()) throw new Error('Invalid MP4 packet data');
   const { streams, format } = JSON.parse(stdout);
   const video = streams.find(s => s.codec_type === 'video');
   const audio = streams.find(s => s.codec_type === 'audio');
   if (streams.length !== 2 || video?.codec_name !== 'h264' || audio?.codec_name !== 'aac' ||
       !(video.width > 0 && video.height > 0 && Number(format.duration) > 0) ||
-      !streams.every(s => Number(s.nb_frames) > 0 && Number(s.duration) > 0 &&
+      !streams.every(s => Number(s.nb_read_packets) > 0 && Number(s.duration) > 0 &&
         Math.abs(Number(s.duration) - Number(format.duration)) <= 0.5)) {
     throw new Error('MP4 requires synchronized H.264 video and AAC audio');
   }

@@ -83,3 +83,4 @@ backup/
 # User-generated drafts, private receipts and operator review files
 data/
 *.review.json
+review.json
