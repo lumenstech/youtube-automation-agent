@@ -14,6 +14,45 @@ const desktop = { installed: { client_id: 'demo.apps.googleusercontent.com', cli
 const fileName = 'youtube.private.json';
 const validateSdk = process.env.CHECK_GOOGLE_SDK === '1';
 
+if (validateSdk) test('offline dashboard starts with no Google or paid credentials and disables the upload scheduler', async t => {
+  const prior = process.env.MEDIA_MODE;
+  t.after(() => {
+    if (prior === undefined) delete process.env.MEDIA_MODE;
+    else process.env.MEDIA_MODE = prior;
+  });
+  process.env.MEDIA_MODE = 'offline';
+  const { CredentialManager } = require('../utils/credential-manager');
+  const { YouTubeAutomationAgent } = require('../index');
+  const { DailyAutomation } = require('../schedules/daily-automation');
+  const app = new YouTubeAutomationAgent();
+  app.credentials = new CredentialManager();
+  app.credentials.loadCredentials = async () => assert.fail('offline startup accessed credentials');
+  app.credentials.getYouTubeClient = () => assert.fail('offline startup requested a channel');
+  assert.equal(await app.credentials.validateAll(), true);
+  const empty = async () => [];
+  app.db = { getContentHistory: empty, getAnalyticsHistory: empty, getProductionPipeline: empty,
+    getKeywordHistory: empty, getPublishQueue: empty, getUpcomingSchedule: empty };
+  await app.initializeAgents();
+  assert.equal(app.agents.publishing.youtube, null);
+  assert.equal(app.agents.analytics.youtube, null);
+  const scheduler = new DailyAutomation(app.agents, app.db);
+  t.after(() => { for (const task of scheduler.scheduledTasks.values()) task.stop(); });
+  await scheduler.setupScheduledTasks();
+  assert.deepEqual([...scheduler.scheduledTasks.keys()], ['daily-content-generation']);
+  app.setupAPI();
+  const server = app.app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await require('node:events').once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.mediaMode, 'offline');
+  assert.equal((await fetch(base + '/publish/test', { method: 'POST' })).status, 403);
+  process.env.MEDIA_MODE = 'local';
+  app.credentials.loadCredentials = async () => { app.credentials.privateYouTube = { channelId: channel }; };
+  app.credentials.loadTokens = async () => {};
+  assert.equal(await app.credentials.validateAll(), true);
+});
+
 class OfflineOAuth {
   constructor(id, secret, redirect) { this.redirectUri = redirect; }
   async generateCodeVerifierAsync() {

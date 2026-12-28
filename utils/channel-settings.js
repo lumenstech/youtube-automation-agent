@@ -1,5 +1,11 @@
 'use strict';
 
+function mediaMode(env = process.env) {
+  const mode = env.MEDIA_MODE || 'local';
+  if (!['offline', 'local', 'provider'].includes(mode)) throw new Error('Use MEDIA_MODE=offline, local or provider');
+  return mode;
+}
+
 function restoreChannelSettings({ channel = {}, content = {} }, env = process.env) {
   const settings = {
     CHANNEL_NAME: channel.channelName,
@@ -26,4 +32,4 @@ function nextUploadTime(preference = process.env.PREFERRED_POST_TIME || '14:00',
   return next.toISOString();
 }
 
-module.exports = { restoreChannelSettings, nextUploadTime };
+module.exports = { restoreChannelSettings, nextUploadTime, mediaMode };

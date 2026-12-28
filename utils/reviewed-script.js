@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
+const path = require('node:path');
 
 // This file is chosen by the machine operator. The HTTP interface cannot supply copy,
 // a path or an approval. Upload approval is separate and binds the final MP4.
@@ -30,7 +31,27 @@ async function loadReviewedScript() {
   const source = JSON.parse(await fs.readFile(process.env.REVIEWED_SCRIPT_FILE, 'utf8'));
   verifyScript(source);
   const { title, description, narration, approvedScriptDigest } = source;
-  return Object.freeze({ title, description, narration, approvedScriptDigest });
+  const media = source.media === undefined ? undefined : await localMedia(source.media, process.env.REVIEWED_SCRIPT_FILE);
+  return Object.freeze({ title, description, narration, approvedScriptDigest, media });
+}
+
+async function localMedia(value, scriptFile) {
+  if (!Array.isArray(value?.images) || !value.images.length || value.images.length > 20 ||
+      (value.portrait !== undefined && typeof value.portrait !== 'boolean')) {
+    throw new Error('Provide 1–20 local images and optional boolean portrait setting');
+  }
+  async function sourceFile(file, allowed) {
+    if (typeof file !== 'string' || !allowed.test(file) || /^[a-z]+:\/\//i.test(file)) {
+      throw new Error('Expected local artwork and narration files');
+    }
+    const resolved = path.resolve(path.dirname(scriptFile), file);
+    const info = await fs.lstat(resolved);
+    if (!info.isFile() || !info.size) throw new Error('Expected nonempty regular files');
+    return resolved;
+  }
+  const images = await Promise.all(value.images.map(file => sourceFile(file, /\.(png|jpe?g)$/i)));
+  const narration = await sourceFile(value.narration, /\.(wav|m4a|mp3)$/i);
+  return { images, narration, portrait: value.portrait === true };
 }
 
 module.exports = { scriptDigest, verifyScript, loadReviewedScript };

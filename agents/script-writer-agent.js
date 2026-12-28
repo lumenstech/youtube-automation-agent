@@ -1,6 +1,7 @@
 'use strict';
 
 const { loadReviewedScript, verifyScript } = require('../utils/reviewed-script');
+const { mediaMode } = require('../utils/channel-settings');
 
 class ScriptWriterAgent {
   constructor(db) {
@@ -40,6 +41,7 @@ class ScriptWriterAgent {
 // across restarts. A failed or interrupted attempt requires operator review.
 async function generateReviewedContent(agents, db, requestedTopic = null) {
   const source = await loadReviewedScript();
+  if (!source.media && mediaMode() !== 'provider') throw new Error('Local rendering requires images and narration');
   if (requestedTopic !== null && requestedTopic !== source.title) {
     throw new Error('Requested topic differs from the reviewed title');
   }
@@ -51,7 +53,7 @@ async function generateReviewedContent(agents, db, requestedTopic = null) {
   const thumbnail = await agents.thumbnailDesigner.generateThumbnail(script);
   const seo = await agents.seoOptimizer.optimize(script, strategy);
   await db.claimScript(source.approvedScriptDigest);
-  const production = await agents.production.processContent({ strategy, script, thumbnail, seo });
+  const production = await agents.production.processContent({ strategy, script, thumbnail, seo, media: source.media });
   const entry = await agents.publishing.scheduleContent(production);
   await db.setSetting('last_content_generation', new Date().toISOString());
   return { contentId: entry.id, title: script.title, scheduledFor: entry.publishTime };

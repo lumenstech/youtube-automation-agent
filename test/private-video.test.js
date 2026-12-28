@@ -26,7 +26,7 @@ const { ScriptWriterAgent, generateReviewedContent } = require('../agents/script
 const { ContentStrategyAgent } = require('../agents/content-strategy-agent');
 const { SEOOptimizerAgent } = require('../agents/seo-optimizer-agent');
 const { AnalyticsOptimizationAgent } = require('../agents/analytics-optimization-agent');
-const { restoreChannelSettings, nextUploadTime } = require('../utils/channel-settings');
+const { restoreChannelSettings, nextUploadTime, mediaMode } = require('../utils/channel-settings');
 const source = { title: 'Review the measurement', description: 'Read the scale.', narration: 'Check the mark.' };
 const signed = { ...source, approvedScriptDigest: scriptDigest(source) };
 const review = { channelId: 'UC1234567890123456789012', title: 'Draft',
@@ -327,8 +327,70 @@ test('production → SQLite review → restart → atomic queue claim → verifi
   assert.equal((await db.getRow('SELECT COUNT(*) n FROM automation_events')).n, 1);
 });
 
+test('offline mode renders supplied files without contacting a provider or submitting a queued video', async t => {
+  const db = await sqlite(t);
+  const file = temporary('offline.review.json');
+  assert.equal(mediaMode({}), 'local');
+  assert.throws(() => mediaMode({ MEDIA_MODE: 'automatic' }), /MEDIA_MODE/);
+  const saved = { MEDIA_MODE: process.env.MEDIA_MODE, REVIEWED_SCRIPT_FILE: process.env.REVIEWED_SCRIPT_FILE };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.MEDIA_MODE = 'offline';
+  process.env.REVIEWED_SCRIPT_FILE = file;
+  const agents = {
+    strategy: new ContentStrategyAgent(db, {}), scriptWriter: new ScriptWriterAgent(db),
+    thumbnailDesigner: { generateThumbnail: async () => null }, seoOptimizer: new SEOOptimizerAgent(db),
+    production: new ProductionManagementAgent(db, { openai: { apiKey: 'unused' } }),
+    publishing: new PublishingSchedulingAgent(db)
+  };
+  await agents.production.initialize();
+  assert.equal(agents.production.aiVideoGenerator.openai, undefined);
+  const calls = [];
+  for (const key of ['generateVisualAssets', 'generateTTSAudio']) {
+    agents.production.aiVideoGenerator[key] = () => { calls.push(key); throw new Error(key); };
+  }
+  agents.publishing.processPublishQueue = () => { calls.push('upload'); throw new Error('unexpected'); };
+  const automation = new DailyAutomation(agents, db);
+  await automation.processPublishQueue();
+  const media = { images: images.map(p => path.basename(p)), narration: path.basename(narration), portrait: true };
+  for (const invalid of [undefined, null, {}, { ...media, images: [] }, { ...media, narration: 'https://example.invalid/audio.wav' },
+    { ...media, images: ['missing.png'] }, { ...media, portrait: 'no' }]) {
+    await fs.writeFile(file, JSON.stringify({ ...signed, media: invalid }));
+    await assert.rejects(generateReviewedContent(agents, db));
+  }
+  assert.equal((await db.getRow('SELECT COUNT(*) n FROM productions')).n, 0);
+  await fs.writeFile(file, JSON.stringify({ ...signed, media, approvedDigest }));
+  await automation.runDailyContentGeneration();
+  const item = agents.production.pipeline.at(-1);
+  assert.equal(item?.status, 'ready');
+  t.after(async () => {
+    for (const f of [item.assets.script.originalPath, item.assets.script.ttsPath,
+      item.assets.finalVideo.path, item.assets.captions.path]) await fs.unlink(f);
+  });
+  assert.equal(item.assets.finalVideo.height, 1920);
+  assert.equal(item.assets.audio.supplied, true);
+  assert.equal(item.assets.video.supplied, true);
+  const [entry] = await db.getPublishQueue();
+  assert.equal(entry.status, 'needs_review');
+  assert.equal(entry.metadata.review, undefined);
+  assert.deepEqual(calls, []);
+  await assert.rejects(generateReviewedContent(agents, db), /already/);
+  await assert.rejects(exec(process.execPath, [path.resolve(__dirname, '../private-video.js'),
+    'upload', videoPath, file]), /Offline mode cannot contact YouTube/);
+});
+
 test('only approved local copy reaches generation, once per script, including scheduled runs', async t => {
   const db = await sqlite(t);
+  const oldMode = process.env.MEDIA_MODE;
+  process.env.MEDIA_MODE = 'provider';
+  t.after(() => {
+    if (oldMode === undefined) delete process.env.MEDIA_MODE;
+    else process.env.MEDIA_MODE = oldMode;
+  });
   const prior = process.env.REVIEWED_SCRIPT_FILE;
   t.after(() => {
     if (prior === undefined) delete process.env.REVIEWED_SCRIPT_FILE;

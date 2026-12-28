@@ -5,9 +5,11 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { renderVideo } = require('./render-video');
+const { mediaMode } = require('./channel-settings');
 
 class AIVideoGenerator {
   constructor(credentials = {}) {
+    if (mediaMode() !== 'provider') return;
     const config = credentials.credentials || credentials;
     const apiKey = config.openai?.apiKey || process.env.OPENAI_API_KEY;
     if (apiKey) this.openai = new (require('openai'))({ apiKey });

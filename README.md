@@ -94,13 +94,36 @@ Recovery reads the existing receipt and YouTube record. It cannot send a video o
 
 The local dashboard and scheduler use one operator-selected file. They never invent a script from a topic. Existing MP4s and the offline renderer above can skip this step.
 
-1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact copy to be spoken, with no bracketed placeholders.
-2. Run `node private-video.js inspect-script script.review.json` and review every field. After approval, add the printed digest as `approvedScriptDigest` in that file.
-3. Configure YouTube and OpenAI credentials. Set `REVIEWED_SCRIPT_FILE` to the absolute path in the project’s `.env` and run `npm start`. The loopback dashboard can trigger generation but cannot set the file, approve a review or publish. Both manual and scheduled rendering can incur provider charges.
-4. To enable the daily check at 06:00 server time, set `ENABLE_DAILY_GENERATION=true`. Restart after changing settings. Process variables take precedence over `.env`, then the saved channel configuration supplies missing values. The preferred upload time uses the server time zone.
-5. Review the resulting MP4 separately. The queue checks for approved private uploads every 15 minutes.
+Choose the mode in the project’s private `.env` file and restart after changing it.
 
-Each script digest gets one paid generation attempt per database. Before retrying an interrupted attempt, stop the scheduler and reconcile provider charges and existing files. Only an operator can clear the corresponding `generation:<digest>` key in the SQLite `settings` table. Upload receipts are independent and must be retained.
+| MEDIA_MODE | Render inputs | YouTube |
+| --- | --- | --- |
+| `offline` | Local files only, no account or paid key required | No uploads or analytics jobs |
+| `local` | Local files only, no paid key required | Connected channel, reviewed private uploads only |
+| `provider` | Optional paid image and speech generation when local media is absent | Connected channel, reviewed private uploads only |
+
+New copies of `.env.example` start offline. Existing installations without a mode default to `local`. Paid image and speech generation requires explicit selection of `provider`. The Google connection commands remain separate from the scheduler.
+
+1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact spoken copy. In offline and local modes include a `media` object as shown below. File paths resolve relative to the script file.
+2. Run `node private-video.js inspect-script script.review.json` and review every field. After approval, add the printed digest as `approvedScriptDigest` in that file.
+3. Run `npm ci` once. Set `REVIEWED_SCRIPT_FILE` to the absolute path in the project’s `.env` and run `npm start`. The loopback dashboard can trigger generation but cannot set the file, approve a review or publish.
+4. To enable the daily check at 06:00 server time, set `ENABLE_DAILY_GENERATION=true`. Restart after changing settings. Process variables take precedence over `.env`, then the saved channel configuration supplies missing values. The preferred upload time uses the server time zone.
+5. Review the resulting MP4 separately. Changing the artwork or voice track requires a fresh video review. The script digest covers the copy only. In connected modes the queue checks for approved private uploads every 15 minutes.
+
+```json
+{
+  "title": "Which four apartments need covers first?",
+  "description": "Compare a single delivery with a split order.",
+  "narration": "Ask for a separate price for the four that need to arrive early.",
+  "media": {
+    "images": ["room.png", "worksheet.jpg"],
+    "narration": "voice.wav",
+    "portrait": true
+  }
+}
+```
+
+Each script digest gets one generation attempt per database. Before retrying an interrupted attempt, stop the scheduler and check existing files and any provider charges. Only an operator can clear the corresponding `generation:<digest>` key in the SQLite `settings` table. Upload receipts are independent and must be retained.
 
 ## Queue and recovery
 

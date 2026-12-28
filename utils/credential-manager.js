@@ -3,7 +3,7 @@ const path = require('path');
 const { google } = require('googleapis');
 const inquirer = require('inquirer');
 const chalk = require('chalk');
-const { restoreChannelSettings } = require('./channel-settings');
+const { restoreChannelSettings, mediaMode } = require('./channel-settings');
 const { Logger } = require('./logger');
 
 class CredentialManager {
@@ -281,6 +281,8 @@ class CredentialManager {
 
   // Validation methods
   async validateAll() {
+    const mode = mediaMode();
+    if (mode === 'offline') return true;
     try {
       await this.loadCredentials();
       await this.loadTokens();
@@ -288,7 +290,7 @@ class CredentialManager {
       return false;
     }
 
-    const requiredCredentials = ['youtube', 'openai'];
+    const requiredCredentials = mode === 'provider' ? ['youtube', 'openai'] : ['youtube'];
     const missing = [];
 
     for (const service of requiredCredentials) {
@@ -321,6 +323,7 @@ class CredentialManager {
       openai: false,
       azureSpeech: false
     };
+    if (mediaMode() === 'offline') return results;
 
     // Test YouTube API
     try {
@@ -337,7 +340,7 @@ class CredentialManager {
     }
 
     // Test OpenAI API
-    if (this.credentials.openai) {
+    if (mediaMode() === 'provider' && this.credentials.openai) {
       try {
         const OpenAI = require('openai');
         const openai = new OpenAI({
@@ -358,6 +361,10 @@ class CredentialManager {
 
   // Setup wizard
   async runSetupWizard() {
+    if (mediaMode() === 'offline') {
+      console.log('Offline preparation uses local media only. No accounts are required.');
+      return;
+    }
     await this.loadCredentials();
     await this.loadTokens();
     console.log(chalk.cyan.bold('\n🚀 YouTube Automation Agent Setup Wizard'));
@@ -365,8 +372,10 @@ class CredentialManager {
 
     const setupSteps = [
       { name: '🎬 YouTube API', action: () => this.setupYouTubeCredentials() },
-      { name: '🤖 AI Service (OpenAI/Gemini)', action: () => this.setupAIService() },
-      { name: '🎙️  Text-to-Speech Service', action: () => this.setupTTSService() },
+      ...(mediaMode() === 'provider' ? [
+        { name: 'AI service', action: () => this.setupAIService() },
+        { name: 'Speech service', action: () => this.setupTTSService() }
+      ] : []),
       { name: '📺 Channel Configuration', action: () => this.setupChannelConfig() },
       { name: '📝 Content Configuration', action: () => this.setupContentConfig() }
     ];
@@ -432,6 +441,7 @@ class CredentialManager {
 
 // CLI interface for credential setup
 if (require.main === module) {
+  require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
   const credentialManager = new CredentialManager();
   
   const args = process.argv.slice(2);

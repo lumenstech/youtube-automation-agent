@@ -4,6 +4,8 @@ const { Logger } = require('./utils/logger');
 const chalk = require('chalk');
 const fs = require('fs').promises;
 const path = require('path');
+const { mediaMode } = require('./utils/channel-settings');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 class YouTubeAutomationSetup {
   constructor() {
@@ -98,6 +100,7 @@ class YouTubeAutomationSetup {
 # Generated on ${new Date().toISOString()}
 
 # Application Settings
+MEDIA_MODE=${mediaMode()}
 NODE_ENV=production
 PORT=3456
 LOG_LEVEL=info

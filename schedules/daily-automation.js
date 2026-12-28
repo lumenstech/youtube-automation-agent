@@ -1,5 +1,6 @@
 const { generateReviewedContent } = require('../agents/script-writer-agent');
 const { Logger } = require('../utils/logger');
+const { mediaMode } = require('../utils/channel-settings');
 
 class DailyAutomation {
   constructor(agents, database) {
@@ -78,7 +79,14 @@ class DailyAutomation {
       }, { scheduled: false })
     );
 
-    // Start all scheduled tasks
+    if (mediaMode() === 'offline') {
+      for (const [name, task] of this.scheduledTasks) {
+        if (name !== 'daily-content-generation') {
+          task.stop();
+          this.scheduledTasks.delete(name);
+        }
+      }
+    }
     this.scheduledTasks.forEach((task, name) => {
       task.start();
       this.logger.info(`Started scheduled task: ${name}`);
@@ -154,6 +162,7 @@ class DailyAutomation {
   }
 
   async processPublishQueue() {
+    if (mediaMode() === 'offline') return;
     try {
       const published = await this.agents.publishing.processPublishQueue();
       
