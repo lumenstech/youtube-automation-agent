@@ -7,7 +7,7 @@ This branch prepares reviewable drafts and uploads approved MP4 files privately.
 Install Node.js 24, FFmpeg with libx264 and AAC support, and ffprobe. Run the offline suite without OAuth, paid providers or an npm install.
 
 ```sh
-node --test test/private-video.test.js
+node --test test/private-video.test.js test/youtube-oauth.test.js
 ```
 
 The test renders sample media, exercises SQLite transitions, and substitutes a recording stub for the YouTube client. It does not validate live API access.
@@ -44,9 +44,25 @@ node private-video.js inspect preview.mp4 episode.review.json
 
 Watch the entire video. Verify facts, rights, offer links, AI disclosures and audience designation. After approval, add the printed digest as `approvedDigest` in the private JSON file. This checksum binds the approved content, metadata and channel. Only a trusted operator or authenticated application may authorize an upload. A checksum alone cannot establish the identity of the reviewer.
 
+## Connect YouTube on the upload computer
+
+Use Node.js 24, a persistent data directory, FFmpeg and a local browser. Enable the YouTube Data API v3 for the Google project. Keep the Desktop OAuth client JSON outside this checkout. Do not paste codes, passwords or tokens into chat or terminal prompts.
+
+```sh
+npm ci
+node authenticate.js connect /absolute/path/to/desktop-client.json
+node authenticate.js check
+```
+
+Open the displayed Google sign-in link on that computer. Choose the intended channel. Confirm its ID in the terminal, then use the returned channel ID in Lumens Media Studio. If you know the ID already, append it to both commands to require an exact match. Sign-in expires after five minutes. Neither command uploads a video. The check queries the channel and current grant. Its result does not prove that YouTube accepted a video.
+
+The sign-in uses a loopback callback with state and PKCE. It requests read and upload access. Add `--analytics` to the connect command if reports are needed. The setup wizard and older auth entry points use this same flow. Calling an older entry point without arguments runs the connection check.
+
+Keep the local config directory private. The client and refresh token are stored as plaintext in `config/youtube.private.json` with owner-only file permissions on POSIX. This file takes precedence over the earlier pair of credential and token files. Reconnection only replaces the same channel after a successful check. Retain the private upload receipt directory. Keep all connection files, receipts, sources and review decisions outside version control.
+
 ## Upload privately
 
-Use a trusted local machine with a persistent data directory. Install the locked dependencies with `npm ci`. Configure OAuth through the existing credential manager in `utils/credential-manager.js`. Ensure the client can read the authorized channel and private videos and upload videos. Keep `config/credentials.json`, `config/tokens.json`, private source assets and review decisions outside version control and protected on disk. The JSON credential files contain plaintext secrets.
+In Lumens Media Studio, export the reviewed MP4 and its matching review JSON. Use their actual file names in the upload command. The private uploader and scheduler share the same connection and duplicate protection.
 
 Choose one of the following commands.
 

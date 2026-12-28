@@ -8,6 +8,8 @@ yarn-error.log*
 .env
 .env.local
 .env.production
+config/youtube.private.json
+client_secret*.json
 config/credentials.json
 config/tokens.json
 config/*.key
