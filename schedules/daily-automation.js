@@ -1,4 +1,3 @@
-const cron = require('node-cron');
 const { Logger } = require('../utils/logger');
 
 class DailyAutomation {
@@ -23,10 +22,11 @@ class DailyAutomation {
   }
 
   async setupScheduledTasks() {
+    const cron = require('node-cron');
     // Daily content generation at 6:00 AM
     this.scheduledTasks.set('daily-content-generation', 
       cron.schedule('0 6 * * *', async () => {
-        if (this.isEnabled) {
+        if (this.isEnabled && process.env.ENABLE_DAILY_GENERATION === 'true') {
           await this.runDailyContentGeneration();
         }
       }, { scheduled: false })
@@ -123,9 +123,10 @@ class DailyAutomation {
       });
       this.logger.info(`Production completed: ${productionData.id}`);
 
-      // Schedule for publishing
+      // Stage for operator review
       await this.agents.publishing.scheduleContent(productionData);
-      this.logger.info('Content scheduled for publishing');
+      await this.db.setSetting('last_content_generation', new Date().toISOString());
+      this.logger.info('Video awaiting review');
 
       timer.end();
       this.logger.success('Daily content generation completed successfully');
@@ -190,10 +191,10 @@ class DailyAutomation {
       const published = await this.agents.publishing.processPublishQueue();
       
       if (published > 0) {
-        this.logger.info(`Published ${published} videos from queue`);
+        this.logger.info(`Confirmed ${published} private uploads from queue`);
         
         await this.logAutomationEvent('queue_processing', 'success', {
-          publishedCount: published
+          privateUploadCount: published
         });
       }
     } catch (error) {
@@ -460,7 +461,7 @@ class DailyAutomation {
 
   async logAutomationEvent(eventType, status, data = {}) {
     await this.db.executeQuery(
-      'INSERT INTO automation_events (event_type, status, data, created_at) VALUES (?, ?, ?, datetime("now"))',
+      'INSERT INTO automation_events (event_type, status, data) VALUES (?, ?, ?)',
       [eventType, status, JSON.stringify(data)]
     );
   }

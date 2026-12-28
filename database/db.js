@@ -1,4 +1,3 @@
-const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
 const fs = require('fs').promises;
 const { Logger } = require('../utils/logger');
@@ -18,6 +17,7 @@ class Database {
       await fs.mkdir(path.dirname(this.dbPath), { recursive: true });
       
       // Connect to database
+      const sqlite3 = require('sqlite3').verbose();
       this.db = new sqlite3.Database(this.dbPath);
       
       // Create tables
@@ -177,6 +177,14 @@ class Database {
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`,
       
+      `CREATE TABLE IF NOT EXISTS automation_events (
+        id INTEGER PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        data TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`,
+
       // System Settings
       `CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -197,7 +205,7 @@ class Database {
   async insertDefaultSettings() {
     const defaultSettings = [
       ['daily_content_enabled', 'true', 'Enable daily content generation'],
-      ['auto_publish_enabled', 'true', 'Enable automatic publishing'],
+      ['auto_publish_enabled', 'false', 'Enable automatic publishing'],
       ['analytics_enabled', 'true', 'Enable analytics collection'],
       ['optimization_enabled', 'true', 'Enable automatic optimization'],
       ['publish_time_optimization', 'true', 'Optimize publishing times automatically'],
@@ -383,32 +391,41 @@ class Database {
     return entry;
   }
 
-  async updateScheduleEntry(entry) {
-    await this.executeQuery(
-      `UPDATE publish_schedule SET 
-        status = ?, youtube_id = ?, youtube_url = ?, 
-        published_at = ?, error_message = ?
-      WHERE id = ?`,
-      [
-        entry.status,
-        entry.youtubeId || null,
-        entry.youtubeUrl || null,
-        entry.publishedAt || null,
-        entry.error || null,
-        entry.id
-      ]
+  async claimScheduleEntry(entry) {
+    const { changes } = await this.executeQuery(
+      "UPDATE publish_schedule SET status='uploading' WHERE id=? AND status='scheduled' " +
+      "AND youtube_id IS NULL AND publish_time=? AND metadata=?",
+      [entry.id, entry.publishTime, JSON.stringify(entry.metadata)]
     );
+    if (changes !== 1) throw new Error('Queue entry changed or was claimed');
+  }
+
+  async updateScheduleEntry(entry, previous = ['scheduled']) {
+    const placeholders = previous.map(() => '?').join(',');
+    const { changes } = await this.executeQuery(
+      `UPDATE publish_schedule SET status=?, youtube_id=?, youtube_url=?, published_at=?,
+         error_message=?, publish_time=?, metadata=? WHERE id=? AND status IN (${placeholders})`,
+      [entry.status, entry.youtubeId || null, entry.youtubeUrl || null,
+        entry.publishedAt || null, entry.error || null, entry.publishTime,
+        JSON.stringify(entry.metadata), entry.id, ...previous]
+    );
+    if (changes !== 1) throw new Error('Queue entry changed');
   }
 
   async getPublishQueue() {
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE status IN ('scheduled', 'paused') 
+       WHERE status IN ('needs_review', 'scheduled', 'paused', 'failed')
        ORDER BY publish_time ASC`
     );
     
     return rows.map(row => ({
       ...row,
+      productionId: row.production_id,
+      publishTime: row.publish_time,
+      youtubeId: row.youtube_id,
+      youtubeUrl: row.youtube_url,
+      publishedAt: row.published_at,
       metadata: JSON.parse(row.metadata || '{}')
     }));
   }
@@ -419,13 +436,18 @@ class Database {
     
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE publish_time BETWEEN datetime('now') AND datetime(?)
+       WHERE (status IN ('needs_review','failed') OR (status IN ('scheduled','paused') AND datetime(publish_time) BETWEEN datetime('now') AND datetime(?)))
        ORDER BY publish_time ASC`,
       [endDate.toISOString()]
     );
     
     return rows.map(row => ({
       ...row,
+      productionId: row.production_id,
+      publishTime: row.publish_time,
+      youtubeId: row.youtube_id,
+      youtubeUrl: row.youtube_url,
+      publishedAt: row.published_at,
       metadata: JSON.parse(row.metadata || '{}')
     }));
   }

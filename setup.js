@@ -44,7 +44,7 @@ class YouTubeAutomationSetup {
       console.log(chalk.cyan('\n📋 Next steps:'));
       console.log(chalk.white('1. Run: npm start'));
       console.log(chalk.white('2. Visit: http://localhost:3456'));
-      console.log(chalk.white('3. Your first video will be generated and scheduled within 24 hours'));
+      console.log(chalk.white('3. Review all drafts before scheduling a private upload'));
       
       console.log(chalk.gray('\n═'.repeat(60)));
       console.log(chalk.yellow('🤖 Your YouTube channel is now fully automated!'));
@@ -104,7 +104,8 @@ LOG_LEVEL=info
 
 # YouTube Settings
 YOUTUBE_REGION=US
-DEFAULT_PRIVACY_STATUS=public
+DEFAULT_PRIVACY_STATUS=private
+ENABLE_DAILY_GENERATION=false
 
 # Content Settings
 AUTO_SHORTEN_CONTENT=true

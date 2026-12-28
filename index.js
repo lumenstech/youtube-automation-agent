@@ -98,6 +98,7 @@ class YouTubeAutomationAgent {
       res.json({
         status: 'healthy',
         initialized: this.isInitialized,
+        uptime: process.uptime(),
         agents: Object.keys(this.agents),
         timestamp: new Date().toISOString()
       });
@@ -106,6 +107,7 @@ class YouTubeAutomationAgent {
     // Manual content generation
     this.app.post('/generate', async (req, res) => {
       try {
+        if (!req.is('application/json')) return res.status(415).json({ success: false });
         const { topic, style, length } = req.body;
         const result = await this.generateContent(topic, style, length);
         res.json({ success: true, result });
@@ -134,15 +136,9 @@ class YouTubeAutomationAgent {
       }
     });
 
-    // Manual publish
-    this.app.post('/publish/:contentId', async (req, res) => {
-      try {
-        const { contentId } = req.params;
-        const result = await this.agents.publishing.publishContent(contentId);
-        res.json({ success: true, result });
-      } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
-      }
+    // The local dashboard cannot approve or upload videos.
+    this.app.post('/publish/:contentId', (req, res) => {
+      res.status(403).json({ success: false, error: 'Private uploads require trusted review' });
     });
   }
 
@@ -174,8 +170,8 @@ class YouTubeAutomationAgent {
     });
     this.logger.info('Production processing complete');
     
-    // Step 6: Save to database
-    const contentId = await this.db.saveProductionData(productionData);
+    // Production was saved during rendering. Queue the verified file for review.
+    const { id: contentId } = await this.agents.publishing.scheduleContent(productionData);
     this.logger.info(`Content saved with ID: ${contentId}`);
     
     return {
@@ -194,7 +190,7 @@ class YouTubeAutomationAgent {
     }
     
     const PORT = process.env.PORT || 3456;
-    this.app.listen(PORT, () => {
+    this.app.listen(PORT, '127.0.0.1', () => {
       console.log(chalk.green(`\n✅ YouTube Automation Agent running on port ${PORT}`));
       console.log(chalk.gray('─'.repeat(50)));
       console.log(chalk.white('📊 Dashboard: ') + chalk.cyan(`http://localhost:${PORT}`));
@@ -202,7 +198,7 @@ class YouTubeAutomationAgent {
       console.log(chalk.white('📅 Schedule: ') + chalk.cyan(`http://localhost:${PORT}/schedule`));
       console.log(chalk.white('📈 Analytics: ') + chalk.cyan(`http://localhost:${PORT}/analytics`));
       console.log(chalk.gray('─'.repeat(50)));
-      console.log(chalk.yellow('\n🤖 Automation is active. Content will be generated and posted daily.'));
+      console.log(chalk.yellow('\n🤖 Private review mode. No public publishing.'));
     });
   }
 }

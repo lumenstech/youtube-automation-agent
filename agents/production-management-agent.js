@@ -45,6 +45,7 @@ class ProductionManagementAgent {
   }
 
   async processContent(contentData) {
+    let productionData;
     try {
       this.logger.info('Processing content for production...');
       
@@ -53,7 +54,7 @@ class ProductionManagementAgent {
       // Create production entry
       const productionId = this.generateProductionId();
       
-      const productionData = {
+      productionData = {
         id: productionId,
         strategy,
         script,
@@ -61,7 +62,7 @@ class ProductionManagementAgent {
         seo,
         status: 'processing',
         assets: {
-          script: await this.processScript(script),
+          script: await this.processScript(script, productionId),
           thumbnail: await this.processThumbnail(thumbnail),
           audio: null, // Will be generated later
           video: null, // Will be generated later
@@ -78,7 +79,7 @@ class ProductionManagementAgent {
         },
         scheduledPublishTime: this.calculatePublishTime(strategy),
         priority: this.calculatePriority(strategy),
-        estimatedDuration: script.duration,
+        estimatedDuration: script.duration ?? null,
         createdAt: new Date().toISOString()
       };
       
@@ -88,17 +89,16 @@ class ProductionManagementAgent {
       // Save to database
       await this.db.saveProductionData(productionData);
       
+      // Trusted local callers may provide real source files instead of invoking generation.
+      productionData.portrait = contentData.media?.portrait === true;
       // Generate video content
-      await this.generateVideoContent(productionData);
+      await this.generateVideoContent(productionData, contentData.media?.images);
       
       // Generate audio narration
-      await this.generateAudioNarration(productionData);
+      await this.generateAudioNarration(productionData, contentData.media?.narration);
       
-      // Generate captions
-      await this.generateCaptions(productionData);
-      
-      // Final assembly
       await this.assembleVideo(productionData);
+      await this.generateCaptions(productionData);
       
       // Mark as ready
       productionData.status = 'ready';
@@ -109,6 +109,10 @@ class ProductionManagementAgent {
       this.logger.info(`Content processing complete: ${productionId}`);
       return productionData;
     } catch (error) {
+      if (productionData) {
+        productionData.status = 'failed';
+        await this.db.updateProductionData(productionData);
+      }
       this.logger.error('Failed to process content:', error);
       throw error;
     }
@@ -121,8 +125,8 @@ class ProductionManagementAgent {
     return `prod_${timestamp}_${random}_${extra}`;
   }
 
-  async processScript(script) {
-    const scriptPath = path.join(__dirname, '..', 'data', 'scripts', `${Date.now()}_script.json`);
+  async processScript(script, productionId) {
+    const scriptPath = path.join(__dirname, '..', 'data', 'scripts', `${productionId}_script.json`);
     
     // Create formatted script for TTS
     const ttsScript = this.formatScriptForTTS(script);
@@ -207,42 +211,10 @@ class ProductionManagementAgent {
   }
 
   async processThumbnail(thumbnail) {
-    try {
-      // Try to generate AI thumbnail first
-      const script = thumbnail.script || { title: 'Ethereal Dreamscript Video' };
-      const aiThumbnail = await this.aiVideoGenerator.generateThumbnail(script, 'ethereal');
-      
-      return {
-        path: aiThumbnail.path,
-        originalPath: thumbnail.path,
-        dimensions: aiThumbnail.dimensions,
-        fileSize: aiThumbnail.fileSize,
-        generatedWith: 'AI'
-      };
-    } catch (error) {
-      this.logger.error('AI thumbnail generation failed:', error);
-      
-      // Fallback to original processing
-      const productionThumbnailPath = path.join(
-        __dirname, '..', 'data', 'assets', 
-        `thumbnail_${Date.now()}.jpg`
-      );
-      
-      if (thumbnail.path && await fs.access(thumbnail.path).then(() => true).catch(() => false)) {
-        const originalBuffer = await fs.readFile(thumbnail.path);
-        await fs.writeFile(productionThumbnailPath, originalBuffer);
-      } else {
-        // Create placeholder
-        await fs.writeFile(productionThumbnailPath + '.placeholder', 'Thumbnail placeholder');
-      }
-      
-      return {
-        path: productionThumbnailPath,
-        originalPath: thumbnail.path,
-        dimensions: thumbnail.dimensions || { width: 1792, height: 1024 },
-        fileSize: thumbnail.fileSize || 0
-      };
-    }
+    if (!thumbnail) return null;
+    if (thumbnail.simulated || !/\.(png|jpe?g)$/i.test(thumbnail.path) ||
+        !(await fs.stat(thumbnail.path)).size) throw new Error('Invalid thumbnail');
+    return thumbnail;
   }
 
   calculatePublishTime(strategy) {
@@ -281,169 +253,24 @@ class ProductionManagementAgent {
     return Math.min(100, priority);
   }
 
-  async generateVideoContent(productionData) {
-    this.logger.info('Generating AI video content...');
-    
-    try {
-      const { strategy, script } = productionData;
-      
-      // Generate visual assets using DALL-E
-      const visualPrompts = this.createVisualPromptsFromScript(script);
-      const visualAssets = [];
-      
-      for (const prompt of visualPrompts) {
-        const assets = await this.aiVideoGenerator.generateVisualAssets(prompt, 'ethereal', 1);
-        visualAssets.push(...assets);
+  async generateVideoContent(productionData, images) {
+    const visualAssets = images ?? [];
+    if (images === undefined) {
+      for (const prompt of this.createVisualPromptsFromScript(productionData.script)) {
+        visualAssets.push(...await this.aiVideoGenerator.generateVisualAssets(prompt));
       }
-      
-      productionData.assets.video = {
-        visualAssets: visualAssets,
-        duration: productionData.estimatedDuration,
-        format: 'mp4',
-        resolution: '1920x1080',
-        fps: 30,
-        generatedWith: 'AI'
-      };
-      
-      productionData.timeline.videoGenerated = new Date().toISOString();
-      
-      return visualAssets;
-    } catch (error) {
-      this.logger.error('AI video content generation failed:', error);
-      // Fallback to placeholder
-      return await this.createVideoElements(productionData);
     }
+    if (!Array.isArray(visualAssets) || !visualAssets.length) throw new Error('Missing scene images');
+    productionData.assets.video = { visualAssets, fps: 30, supplied: images !== undefined };
+    productionData.timeline.videoGenerated = new Date().toISOString();
   }
 
-  async createVideoElements(productionData) {
-    const { script } = productionData;
-    const elements = [];
-    
-    // Title slide
-    elements.push({
-      type: 'title_slide',
-      content: script.title,
-      duration: 3,
-      style: 'modern',
-      animation: 'fade_in'
-    });
-    
-    // Content sections
-    if (script.mainContent && script.mainContent.sections) {
-      script.mainContent.sections.forEach((section, index) => {
-        // Section title
-        elements.push({
-          type: 'section_title',
-          content: section.title,
-          duration: 2,
-          style: 'minimal',
-          animation: 'slide_in'
-        });
-        
-        // Content visuals
-        if (section.type === 'list_items' && section.items) {
-          section.items.forEach(item => {
-            elements.push({
-              type: 'list_item',
-              content: {
-                number: item.number,
-                title: item.title,
-                description: item.description
-              },
-              duration: 15,
-              style: 'countdown',
-              animation: 'zoom_in'
-            });
-          });
-        } else if (section.type === 'solution_steps' && section.steps) {
-          section.steps.forEach(step => {
-            elements.push({
-              type: 'step',
-              content: {
-                number: step.number,
-                title: step.title,
-                description: step.description
-              },
-              duration: 20,
-              style: 'tutorial',
-              animation: 'step_by_step'
-            });
-          });
-        } else {
-          // Generic content slide
-          elements.push({
-            type: 'content_slide',
-            content: section.title,
-            duration: section.duration || 30,
-            style: 'informative',
-            animation: 'fade_transition'
-          });
-        }
-      });
-    }
-    
-    // Conclusion slide
-    elements.push({
-      type: 'conclusion',
-      content: 'Key Takeaways',
-      duration: 5,
-      style: 'summary',
-      animation: 'reveal'
-    });
-    
-    // Subscribe reminder
-    elements.push({
-      type: 'subscribe_reminder',
-      content: 'Subscribe for More!',
-      duration: 3,
-      style: 'call_to_action',
-      animation: 'bounce'
-    });
-    
-    return elements;
-  }
-
-  async generateAudioNarration(productionData) {
-    this.logger.info('Generating AI audio narration...');
-    
-    try {
-      const { script } = productionData;
-      const audioPath = path.join(__dirname, '..', 'data', 'audio', `${productionData.id}_narration.mp3`);
-      
-      // Read the TTS script
-      const ttsText = await fs.readFile(productionData.assets.script.ttsPath, 'utf8');
-      
-      // Generate audio using AI TTS
-      await this.aiVideoGenerator.generateTTSAudio(ttsText, audioPath);
-      
-      productionData.assets.audio = {
-        path: audioPath,
-        duration: productionData.estimatedDuration,
-        format: 'mp3',
-        generatedWith: 'AI',
-        quality: 'high'
-      };
-      
-      productionData.timeline.audioGenerated = new Date().toISOString();
-      
-      return audioPath;
-    } catch (error) {
-      this.logger.error('AI audio generation failed:', error);
-      // Fallback to simulation
-      return await this.simulateAudioGeneration(productionData);
-    }
-  }
-
-  async simulateTTSGeneration(scriptPath, outputPath, config) {
-    // This is a simulation - in production, you'd integrate with actual TTS services
-    this.logger.info(`Simulating TTS generation: ${config.voice}`);
-    
-    // Create a placeholder audio file reference
-    await fs.writeFile(outputPath + '.info', JSON.stringify({
-      message: 'TTS audio would be generated here',
-      config,
-      timestamp: new Date().toISOString()
-    }, null, 2));
+  async generateAudioNarration(productionData, supplied) {
+    const script = await fs.readFile(productionData.assets.script.ttsPath, 'utf8');
+    const destination = path.join(__dirname, '../data/audio', productionData.id + '_narration.mp3');
+    const audioPath = supplied ?? await this.aiVideoGenerator.generateTTSAudio(script, destination);
+    productionData.assets.audio = { path: audioPath, supplied: supplied !== undefined };
+    productionData.timeline.audioGenerated = new Date().toISOString();
   }
 
   async generateCaptions(productionData) {
@@ -469,136 +296,29 @@ class ProductionManagementAgent {
     return captionsPath;
   }
 
+  // Draft captions use measured media duration. Review timing before adding in Studio.
   async createSRTCaptions(productionData) {
-    const { script } = productionData;
-    let srt = '';
-    let captionIndex = 1;
-    let currentTime = 0;
-    
-    // Helper function to format time for SRT
-    const formatSRTTime = (seconds) => {
-      const hours = Math.floor(seconds / 3600);
-      const minutes = Math.floor((seconds % 3600) / 60);
-      const secs = Math.floor(seconds % 60);
-      const ms = Math.floor((seconds % 1) * 1000);
-      
-      return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')},${ms.toString().padStart(3, '0')}`;
-    };
-    
-    // Process script sections for captions
-    const processText = (text, startTime, duration) => {
-      const words = text.split(' ');
-      const wordsPerCaption = 8; // Optimal words per caption
-      
-      for (let i = 0; i < words.length; i += wordsPerCaption) {
-        const captionWords = words.slice(i, i + wordsPerCaption);
-        const captionDuration = (duration / Math.ceil(words.length / wordsPerCaption));
-        const captionStartTime = startTime + (i / words.length) * duration;
-        const captionEndTime = captionStartTime + captionDuration;
-        
-        srt += `${captionIndex}\n`;
-        srt += `${formatSRTTime(captionStartTime)} --> ${formatSRTTime(captionEndTime)}\n`;
-        srt += `${captionWords.join(' ')}\n\n`;
-        
-        captionIndex++;
-      }
-    };
-    
-    // Hook
-    if (script.hook && script.hook.text) {
-      processText(script.hook.text, currentTime, 5);
-      currentTime += 5;
+    const text = await fs.readFile(productionData.assets.script.ttsPath, 'utf8');
+    const words = text.trim().split(/\s+/);
+    const milliseconds = Math.round(productionData.assets.finalVideo.duration * 1000);
+    const timestamp = i => new Date(Math.round(milliseconds * i / words.length))
+      .toISOString().slice(11, 23).replace('.', ',');
+    const lines = [];
+    for (let i = 0; i < words.length; i += 8) {
+      lines.push(String(1 + i / 8), timestamp(i) + ' --> ' + timestamp(Math.min(i + 8, words.length)),
+        words.slice(i, i + 8).join(' '), '');
     }
-    
-    // Introduction
-    if (script.introduction) {
-      const introText = `${script.introduction.greeting} ${script.introduction.topicIntro} ${script.introduction.valueProposition}`;
-      processText(introText, currentTime, 15);
-      currentTime += 15;
-    }
-    
-    // Main content
-    if (script.mainContent && script.mainContent.sections) {
-      script.mainContent.sections.forEach(section => {
-        let sectionText = '';
-        
-        if (Array.isArray(section.content)) {
-          sectionText = section.content.filter(line => 
-            typeof line === 'string' && !line.startsWith('[')
-          ).join(' ');
-        } else if (section.steps) {
-          sectionText = section.steps.map(step => 
-            `${step.title}. ${step.description}`
-          ).join(' ');
-        } else if (section.items) {
-          sectionText = section.items.map(item => 
-            `Number ${item.number}: ${item.title}. ${item.description}`
-          ).join(' ');
-        } else if (typeof section.content === 'string') {
-          sectionText = section.content;
-        }
-        
-        if (sectionText) {
-          processText(sectionText, currentTime, section.duration || 60);
-          currentTime += section.duration || 60;
-        }
-      });
-    }
-    
-    // Conclusion
-    if (script.conclusion) {
-      const conclusionText = script.conclusion.recap.join(' ') + ' ' + script.conclusion.finalThought;
-      processText(conclusionText, currentTime, 30);
-      currentTime += 30;
-    }
-    
-    return srt;
+    return lines.join('\n');
   }
 
   async assembleVideo(productionData) {
-    this.logger.info('Assembling final AI-generated video...');
-    
-    try {
-      const finalVideoPath = path.join(__dirname, '..', 'data', 'videos', `${productionData.id}_final.mp4`);
-      
-      // Use AI Video Generator to create the final video
-      await this.aiVideoGenerator.generateVideo(
-        productionData.script,
-        productionData.assets.video.visualAssets || [],
-        productionData.assets.audio.path,
-        finalVideoPath
-      );
-      
-      // Get file stats
-      const stats = await fs.stat(finalVideoPath);
-      
-      productionData.assets.finalVideo = {
-        path: finalVideoPath,
-        fileSize: stats.size,
-        duration: productionData.estimatedDuration,
-        generatedWith: 'AI',
-        resolution: '1920x1080',
-        format: 'mp4'
-      };
-      
-      this.logger.info('AI video assembly complete');
-      return finalVideoPath;
-    } catch (error) {
-      this.logger.error('AI video assembly failed:', error);
-      // Fallback to simulation
-      return await this.simulateVideoAssembly(productionData);
-    }
-  }
-
-  async simulateVideoRendering(instructions) {
-    this.logger.info('Simulating video rendering...');
-    
-    // Create a placeholder that indicates video would be rendered
-    await fs.writeFile(instructions.outputPath + '.placeholder', JSON.stringify({
-      message: 'Final video would be rendered here',
-      instructions,
-      timestamp: new Date().toISOString()
-    }, null, 2));
+    const destination = path.join(__dirname, '../data/videos', productionData.id + '_final.mp4');
+    const result = await this.aiVideoGenerator.generateVideo(
+      productionData.script, productionData.assets.video.visualAssets, productionData.assets.audio.path,
+      destination, productionData.portrait
+    );
+    if (!result?.sha256 || !result.size || result.simulated) throw new Error('Missing verified video');
+    productionData.assets.finalVideo = { ...result, path: destination, fileSize: result.size, format: 'mp4' };
   }
 
   async getPipelineStatus() {
@@ -637,71 +357,9 @@ class ProductionManagementAgent {
     return ready[0] || null;
   }
 
-  // Helper method to create visual prompts from script content
   createVisualPromptsFromScript(script) {
-    const prompts = [];
-    
-    // Title prompt
-    prompts.push(`${script.title}, ethereal storytelling, mystical background`);
-    
-    // Content-based prompts
-    if (script.mainContent && script.mainContent.sections) {
-      script.mainContent.sections.forEach(section => {
-        if (section.title) {
-          prompts.push(`${section.title}, ethereal dreamscape, creative visualization`);
-        }
-      });
-    }
-    
-    // Ensure we have at least 3 prompts
-    while (prompts.length < 3) {
-      prompts.push('ethereal dreamscape, mystical storytelling, creative visualization');
-    }
-    
-    return prompts.slice(0, 5); // Limit to 5 for cost control
-  }
-
-  // Fallback simulation methods
-  async simulateAudioGeneration(productionData) {
-    const audioPath = path.join(__dirname, '..', 'data', 'audio', `${productionData.id}_narration.mp3`);
-    
-    await fs.writeFile(audioPath + '.info', JSON.stringify({
-      message: 'AI TTS audio would be generated here',
-      timestamp: new Date().toISOString()
-    }, null, 2));
-    
-    productionData.assets.audio = {
-      path: audioPath + '.info',
-      duration: productionData.estimatedDuration,
-      format: 'mp3',
-      simulated: true
-    };
-    
-    return audioPath + '.info';
-  }
-
-  async simulateVideoAssembly(productionData) {
-    const finalVideoPath = path.join(__dirname, '..', 'data', 'videos', `${productionData.id}_final.mp4`);
-    
-    const assemblyInstructions = {
-      message: 'AI video would be assembled here',
-      assets: productionData.assets,
-      timestamp: new Date().toISOString()
-    };
-    
-    await fs.writeFile(
-      finalVideoPath + '.assembly.json',
-      JSON.stringify(assemblyInstructions, null, 2)
-    );
-    
-    productionData.assets.finalVideo = {
-      path: finalVideoPath + '.assembly.json',
-      fileSize: 0,
-      duration: productionData.estimatedDuration,
-      simulated: true
-    };
-    
-    return finalVideoPath + '.assembly.json';
+    return [script.title, ...script.mainContent.sections.map(section => section.title)]
+      .filter(Boolean).slice(0, 5);
   }
 }
 
