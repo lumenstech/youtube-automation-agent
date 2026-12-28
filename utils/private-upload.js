@@ -6,6 +6,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const { tmpdir } = require('node:os');
+const { requireYouTube } = require('./channel-settings');
 
 const run = promisify(execFile);
 const videoId = /^[\w-]{11}$/;
@@ -99,6 +100,7 @@ async function verifyPrivate(youtube, id, review) {
 }
 
 async function reconcilePrivate({ youtube, receiptDir = defaultReceipts, videoSha256, review }) {
+  requireYouTube();
   const digest = reviewDigest({ ...review, videoSha256 });
   if (digest !== review.approvedDigest) throw new Error('Scheduled review has changed');
   const receipt = path.join(receiptDir, review.channelId + '-' + videoSha256 + '.json');
@@ -110,6 +112,7 @@ async function reconcilePrivate({ youtube, receiptDir = defaultReceipts, videoSh
 
 async function uploadPrivate({ youtube, videoPath, channelId, title, description, madeForKids,
   containsSyntheticMedia, approvedDigest, receiptDir = defaultReceipts, simulated = false }) {
+  requireYouTube();
   if (simulated || typeof approvedDigest !== 'string' || !sha.test(approvedDigest)) {
     throw new Error('A reviewed real MP4 is required');
   }

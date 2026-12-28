@@ -29,6 +29,7 @@ if (validateSdk) test('offline dashboard starts with no Google or paid credentia
   app.credentials.loadCredentials = async () => assert.fail('offline startup accessed credentials');
   app.credentials.getYouTubeClient = () => assert.fail('offline startup requested a channel');
   assert.equal(await app.credentials.validateAll(), true);
+  await app.credentials.runSetupWizard();
   const empty = async () => [];
   app.db = { getContentHistory: empty, getAnalyticsHistory: empty, getProductionPipeline: empty,
     getKeywordHistory: empty, getPublishQueue: empty, getUpcomingSchedule: empty };
@@ -51,6 +52,27 @@ if (validateSdk) test('offline dashboard starts with no Google or paid credentia
   app.credentials.loadCredentials = async () => { app.credentials.privateYouTube = { channelId: channel }; };
   app.credentials.loadTokens = async () => {};
   assert.equal(await app.credentials.validateAll(), true);
+});
+
+if (validateSdk) test('setup requests only channels and services used in the selected mode', async t => {
+  const prior = process.env.MEDIA_MODE;
+  t.after(() => {
+    if (prior === undefined) delete process.env.MEDIA_MODE;
+    else process.env.MEDIA_MODE = prior;
+  });
+  const { CredentialManager } = require('../utils/credential-manager');
+  for (const mode of ['local', 'provider']) {
+    process.env.MEDIA_MODE = mode;
+    const manager = new CredentialManager();
+    const steps = [];
+    for (const method of ['loadCredentials','loadTokens','testConnections','setupChannelConfig','setupContentConfig']) {
+      manager[method] = async () => {};
+    }
+    manager.setupYouTubeCredentials = async () => steps.push('channel');
+    manager.setupOpenAICredentials = async () => steps.push('openai');
+    await manager.runSetupWizard();
+    assert.deepEqual(steps, mode === 'local' ? ['channel'] : ['channel', 'openai']);
+  }
 });
 
 class OfflineOAuth {

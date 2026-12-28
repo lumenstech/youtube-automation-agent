@@ -10,7 +10,7 @@ async function connection() {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  if (require('./utils/channel-settings').mediaMode() === 'offline') throw new Error('Offline mode cannot contact YouTube');
+  require('./utils/channel-settings').requireYouTube();
   const { CredentialManager } = require('./utils/credential-manager');
   const credentials = new CredentialManager();
   if (!(await credentials.initialize())) throw new Error('Check your local credentials before uploading');

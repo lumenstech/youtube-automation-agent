@@ -104,6 +104,10 @@ Choose the mode in the project’s private `.env` file and restart after changin
 
 New copies of `.env.example` start offline. Existing installations without a mode default to `local`. Paid image and speech generation requires explicit selection of `provider`. The Google connection commands remain separate from the scheduler.
 
+In offline mode the dashboard keeps overdue items visible. Check the queue before reconnecting. An approved, scheduled video that has passed its upload time can upload privately on the next connected queue run. Paused and unapproved items stay on hold.
+
+Provider mode uses OpenAI images and speech. Configure the OpenAI key through setup or set `OPENAI_API_KEY` locally. To use ElevenLabs for narration instead, set both `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`.
+
 1. Create a private `script.review.json` with string fields `title`, `description` and `narration`. Use the exact spoken copy. In offline and local modes include a `media` object as shown below. File paths resolve relative to the script file.
 2. Run `node private-video.js inspect-script script.review.json` and review every field. After approval, add the printed digest as `approvedScriptDigest` in that file.
 3. Run `npm ci` once. Set `REVIEWED_SCRIPT_FILE` to the absolute path in the project’s `.env` and run `npm start`. The loopback dashboard can trigger generation but cannot set the file, approve a review or publish.

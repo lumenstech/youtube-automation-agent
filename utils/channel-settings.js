@@ -1,9 +1,23 @@
 'use strict';
 
 function mediaMode(env = process.env) {
-  const mode = env.MEDIA_MODE || 'local';
+  // Library callers may not have run the dashboard's dotenv bootstrap.
+  let mode = env.MEDIA_MODE;
+  if (env === process.env && mode === undefined) {
+    try {
+      const file = require('node:path').join(__dirname, '..', '.env');
+      mode = require('node:util').parseEnv(require('node:fs').readFileSync(file, 'utf8')).MEDIA_MODE;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  mode ??= 'local';
   if (!['offline', 'local', 'provider'].includes(mode)) throw new Error('Use MEDIA_MODE=offline, local or provider');
   return mode;
+}
+
+function requireYouTube() {
+  if (mediaMode() === 'offline') throw new Error('Offline mode cannot contact YouTube');
 }
 
 function restoreChannelSettings({ channel = {}, content = {} }, env = process.env) {
@@ -32,4 +46,4 @@ function nextUploadTime(preference = process.env.PREFERRED_POST_TIME || '14:00',
   return next.toISOString();
 }
 
-module.exports = { restoreChannelSettings, nextUploadTime, mediaMode };
+module.exports = { restoreChannelSettings, nextUploadTime, mediaMode, requireYouTube };

@@ -310,12 +310,14 @@
             for (const item of data.slice(0, 5)) {
                 const row = document.createElement('div');
                 row.className = 'schedule-item';
-                row.textContent = [item.metadata?.review?.title || item.title, item.status, item.id].join(' · ');
+                const held = mediaMode === 'offline' && item.status === 'scheduled';
+                const state = held ? 'Held offline' : item.status;
+                row.textContent = [item.metadata?.review?.title || item.title, state, new Date(item.publishTime).toLocaleString(), item.id].join(' · ');
                 schedule.appendChild(row);
             }
             const next = data.find(item => item.status === 'scheduled' && item.metadata?.review);
             document.getElementById('next-generation').textContent =
-                next ? new Date(next.publishTime).toLocaleString() : '—';
+                mediaMode === 'offline' ? 'Held offline' : next ? new Date(next.publishTime).toLocaleString() : '—';
             document.getElementById('recent-activity').textContent = data.length + ' pending entries';
         }
 

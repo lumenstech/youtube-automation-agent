@@ -8,7 +8,9 @@ const os = require('node:os');
 const { promisify } = require('node:util');
 const exec = promisify(require('node:child_process').execFile);
 const { DatabaseSync } = require('node:sqlite');
-const { inspectVideo, uploadPrivate, reviewDigest } = require('../utils/private-upload');
+// Use fake clients regardless of the operator's local .env.
+process.env.MEDIA_MODE = 'local';
+const { inspectVideo, uploadPrivate, reconcilePrivate, reviewDigest } = require('../utils/private-upload');
 const { renderVideo } = require('../utils/render-video');
 
 // Silence the application's file logger, leaving media and queue logic intact.
@@ -257,7 +259,9 @@ test('visible recovery entries never fill the daily generation buffer', async t 
   const upcoming = [{ status: 'uploading' }, { status: 'failed' }, { status: 'failed' }];
   const automation = new DailyAutomation({ publishing: { getUpcomingSchedule: async () => upcoming } }, db);
   assert.equal(await automation.shouldGenerateContentToday(), true);
-  upcoming.push({ status: 'scheduled' }, { status: 'scheduled' }, { status: 'scheduled' });
+  upcoming.push(...Array(3).fill({ status: 'scheduled', publishTime: new Date(1).toISOString() }));
+  assert.equal(await automation.shouldGenerateContentToday(), true);
+  upcoming.push(...Array(3).fill({ status: 'scheduled', publishTime: new Date(Date.now() + 86400000).toISOString() }));
   assert.equal(await automation.shouldGenerateContentToday(), false);
 });
 
@@ -325,6 +329,33 @@ test('production → SQLite review → restart → atomic queue claim → verifi
   const automation = new DailyAutomation({ publishing: other }, db);
   await automation.logAutomationEvent('queue_processing', 'success', { privateUploadCount: 1 });
   assert.equal((await db.getRow('SELECT COUNT(*) n FROM automation_events')).n, 1);
+});
+
+test('offline holds overdue uploads before any API call or queue claim and shows paused entries', async t => {
+  const db = await sqlite(t);
+  const { options, calls } = fixture('held');
+  const prior = process.env.MEDIA_MODE;
+  t.after(() => { process.env.MEDIA_MODE = prior; });
+  process.env.MEDIA_MODE = 'offline';
+  const queue = new PublishingSchedulingAgent(db, {
+    getYouTubeClient: () => assert.fail('offline initialization requested YouTube')
+  }, options);
+  await queue.initialize();
+  const decision = { ...review, approvedDigest };
+  for (const status of ['scheduled', 'paused']) {
+    await db.executeQuery("INSERT INTO productions(id, status) VALUES (?, 'ready')", [status]);
+    await db.saveScheduleEntry({ productionId: status, title: review.title, priority: 1,
+      publishTime: new Date(1).toISOString(), status, metadata: { video: proof, review: decision } });
+  }
+  await assert.rejects(uploadPrivate(options), /Offline mode/);
+  await assert.rejects(reconcilePrivate({ ...options, videoSha256: proof.sha256, review: decision }), /Offline mode/);
+  await assert.rejects(queue.publishContent('scheduled'), /Offline mode/);
+  await assert.rejects(queue.reconcileContent('scheduled'), /Offline mode/);
+  assert.equal(await queue.processPublishQueue(), 0);
+  assert.equal(calls.length, 0);
+  for (const list of [await db.getUpcomingSchedule(), await queue.getUpcomingSchedule()]) {
+    assert.deepEqual(list.map(e => e.status).sort(), ['paused', 'scheduled']);
+  }
 });
 
 test('offline mode renders supplied files without contacting a provider or submitting a queued video', async t => {
